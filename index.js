@@ -1372,6 +1372,10 @@ async function startCodexOAuthFlow(purpose = "account") {
     try { server.close(); } catch {}
     if (codexOAuthPending.server === server) codexOAuthPending.server = null;
     if (result.ok) {
+      // A completed sign-in should not block a fresh emulated login if the
+      // resulting credential is later removed (e.g. by Logout); the 15-min
+      // throttle is only for retrying sign-ins the user has not completed.
+      if (result.email) legacyQuotaOAuth.delete(String(result.email).toLowerCase());
       ensureAccountsFresh({ force: true });
       refreshAllQuotas().catch(() => {});
     }
@@ -3297,6 +3301,12 @@ async function handleRequest(req, res) {
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
     ensureAccountsFresh();
     if (j.login === true) return sendJson(res, 200, await addAccount());
+    if (j.codexLogin === true || j.quotaLogin === true) {
+      // Explicitly start the emulated Codex OAuth (full Codex permissions, no
+      // Codex install needed) — also used to refresh plan quota right away.
+      try { return sendJson(res, 200, await startLegacyCodexOAuth()); }
+      catch (e) { return sendJson(res, 500, jsonError(String(e?.message || e), "oauth_error")); }
+    }
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
     if (typeof j.setActive === "string") return sendJson(res, 200, await setActiveAccount(j.setActive));
     if (typeof j.active === "string") return sendJson(res, 200, await setActiveAccount(j.active));

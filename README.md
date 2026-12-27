@@ -203,7 +203,9 @@ never loses the previous one:
   legacy Codex credential, and its plan quota is missing or stale (older than 5 minutes), and can
   also be used as the Add account fallback — **Codex does not need to be installed**. The resulting
   credential is a full Codex login saved in `accounts/` and is used to read `wham/usage`; until it
-  exists the dashboard shows the account's local 5h/7d token counts instead.
+  exists the dashboard shows the account's local 5h/7d token counts instead. You can also start it
+  manually at any time with `POST /accounts {"codexLogin": true}` (the dashboard's **Add account**
+  button uses OpenCode's own OAuth flow instead).
 - **Logout** — every row in the Accounts section has a **Logout** button (or call
   `POST /accounts {"logout": "<account-id>"}`). For `opencode` identities it revokes the token and
   deletes the credential through OpenCode's `/api/credential/<id>` endpoint; for cached identities it
