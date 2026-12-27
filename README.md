@@ -24,6 +24,15 @@ without having to pay anything) with promo code **`WTHH7YCT5WGTRD6H`**:
 
 https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
+### Creating multiple accounts
+
+- You can create more ChatGPT accounts right now using the **same credit card** — a credit card is
+  required when signing up.
+- You do **not** need a new Gmail address for each one: Gmail plus-addressing gives you unlimited
+  separate ChatGPT accounts on a single mailbox — `yourname+key1@gmail.com`, `yourname+key2@gmail.com`,
+  … where the `+xyz` part can be anything you want (e.g. `key1`, `key2`). Each alias is its own
+  account; sign in to each one in Codex once and codex-proxy caches them as separate identities.
+
 ## Quick start
 
 **1. Install Codex and sign in once (per ChatGPT account).** Codex is the only thing that talks to
