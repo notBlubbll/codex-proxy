@@ -255,10 +255,32 @@ await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", 
   // every effort of the gpt-6.3-astra catalog entry (incl. ultra/persistent) maps into the allowed set
   const astra = T.modelDisplayInfo({ slug: "gpt-6.3-astra", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }, { effort: "max" }, { effort: "ultra" }, { effort: "persistent" }] });
   assert.deepEqual(astra.efforts.map(T.opencodeEffortFor), ["low", "medium", "high", "xhigh", "max", "max", "max"]);
-  // the manual provider snippet must only contain OpenCode-valid efforts
+
+  // UI variants: on models with ultra, the max label is folded into ultra so the
+  // OpenCode UI shows "ultra" while the wire value stays the valid "max".
+  const solVariants = T.opencodeVariantsFor(["low", "medium", "high", "xhigh", "max", "ultra"]);
+  assert.deepEqual(solVariants.map((v) => v.id), ["low", "medium", "high", "xhigh", "ultra"]);
+  assert.equal(solVariants.at(-1).settings.reasoningEffort, "max");
+  assert.equal(T.opencodeDefaultVariant("max", solVariants), "ultra");
+  assert.equal(T.opencodeDefaultVariant("medium", solVariants), "medium");
+  assert.equal(T.opencodeDefaultVariant("bogus", solVariants), null);
+  assert.deepEqual(T.opencodeVariantsFor(["low", "medium", "high", "xhigh", "max"]).map((v) => v.id), ["low", "medium", "high", "xhigh", "max"]);
+  const astraVariants = T.opencodeVariantsFor(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
+  assert.deepEqual(astraVariants.map((v) => v.id), ["low", "medium", "high", "xhigh", "ultra", "persistent"]);
+  assert.equal(astraVariants.find((v) => v.id === "ultra").settings.reasoningEffort, "max");
+  assert.equal(astraVariants.find((v) => v.id === "persistent").settings.reasoningEffort, "max");
+  for (const v of [...solVariants, ...astraVariants]) assert.ok(T.OPENCODE_REASONING_EFFORTS.includes(v.settings.reasoningEffort), `${v.id} ${v.settings.reasoningEffort}`);
+
+  // the manual provider snippet must only contain OpenCode-valid efforts, and
+  // models with ultra must expose ultra (not a duplicate max label)
   const snippet = JSON.parse(fs.readFileSync(path.join(ROOT, "opencode.codex.json"), "utf8"));
   for (const model of Object.values(snippet.providers.codex.models)) {
-    for (const v of model.variants || []) assert.ok(T.OPENCODE_REASONING_EFFORTS.includes(v.settings.reasoningEffort), `${v.id} ${v.settings.reasoningEffort}`);
+    const ids = (model.variants || []).map((v) => v.id);
+    if (ids.includes("ultra")) assert.ok(!ids.includes("max"), `max duplicate on ${model.name}`);
+    for (const v of model.variants || []) {
+      assert.ok(T.OPENCODE_REASONING_EFFORTS.includes(v.settings.reasoningEffort), `${v.id} ${v.settings.reasoningEffort}`);
+      if (v.id === "ultra") assert.equal(v.settings.reasoningEffort, "max");
+    }
   }
 });
 

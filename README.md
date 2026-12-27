@@ -44,7 +44,7 @@ No API key is needed in `opencode.json`. If `@opencode/plugin` is unavailable or
 opencode run -m codex/gpt-5.6-luna "hello"
 ```
 
-Or pick `Codex (ChatGPT) → GPT-…` in the model picker. Reasoning variants come from the model's `supported_reasoning_levels` (e.g. `low`/`medium`/`high`/`xhigh`/`max`/`ultra`). OpenCode only accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, so the Codex-only `ultra` and `persistent` variants are kept as selectable variant ids but send `reasoningEffort: "max"` (otherwise OpenCode rejects them with `invalid_value: Invalid value: 'ultra'`).
+Or pick `Codex (ChatGPT) → GPT-…` in the model picker. Reasoning variants come from the model's `supported_reasoning_levels` (e.g. `low`/`medium`/`high`/`xhigh`/`max`/`ultra`). OpenCode only accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` as `reasoningEffort` values (sending `ultra` raises `invalid_value: Invalid value: 'ultra'`), so on models that support Codex's `ultra` tier the plain `max` variant is folded into **`ultra`** — the OpenCode UI shows **Ultra** as the top effort and the request is translated to the valid wire value `reasoningEffort: "max"`. Codex's `persistent` tier stays a separate selectable variant id, also sent as `"max"`.
 
 > **Model availability is decided by OpenAI for your account.** The catalog endpoint lists
 > every Codex model, but some are rejected for a given plan with

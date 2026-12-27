@@ -947,6 +947,31 @@ function opencodeEffortFor(effort) {
   return "max";
 }
 
+// Variant list for an OpenCode model. On models that support Codex's `ultra`
+// tier, the plain `max` variant is folded into `ultra` (same wire value "max")
+// so the OpenCode UI shows "Ultra" as the top effort instead of "Max".
+// `persistent` stays a separate selectable variant id (also mapped to "max").
+function opencodeVariantsFor(efforts) {
+  const list = (Array.isArray(efforts) ? efforts : []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean);
+  const hasUltra = list.includes("ultra");
+  const out = [];
+  const seen = new Set();
+  for (const effort of list) {
+    if (hasUltra && effort === "max") continue;
+    if (seen.has(effort)) continue;
+    seen.add(effort);
+    out.push({ id: effort, settings: { reasoningEffort: opencodeEffortFor(effort) } });
+  }
+  return out;
+}
+
+function opencodeDefaultVariant(defaultEffort, variants) {
+  let id = String(defaultEffort || "").trim().toLowerCase();
+  if (!id) return null;
+  if (!variants.some((v) => v.id === id) && id === "max" && variants.some((v) => v.id === "ultra")) id = "ultra";
+  return variants.some((v) => v.id === id) ? id : null;
+}
+
 function modelDisplayInfo(m) {
   const efforts = (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [])
     .map((x) => (typeof x === "string" ? x : x?.effort))
@@ -2570,9 +2595,10 @@ async function registerProvider(ctx, port) {
     m.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
     m.status = "active";
     m.enabled = true;
-    m.variants = info.efforts.map((effort) => ({ id: effort, settings: { reasoningEffort: opencodeEffortFor(effort) } }));
-    if (info.defaultEffort && info.efforts.includes(info.defaultEffort)) {
-      m.experimental = { ...(m.experimental || {}), defaultVariant: info.defaultEffort };
+    m.variants = opencodeVariantsFor(info.efforts);
+    const defaultVariant = opencodeDefaultVariant(info.defaultEffort, m.variants);
+    if (defaultVariant) {
+      m.experimental = { ...(m.experimental || {}), defaultVariant };
     }
     return m;
   });
@@ -2666,6 +2692,8 @@ export const __test = {
   parseAccountFile,
   modelDisplayInfo,
   opencodeEffortFor,
+  opencodeVariantsFor,
+  opencodeDefaultVariant,
   OPENCODE_REASONING_EFFORTS,
   normalizeCatalogModels,
   usageReport,

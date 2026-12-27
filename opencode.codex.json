@@ -102,12 +102,6 @@
               }
             },
             {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
-              }
-            },
-            {
               "id": "ultra",
               "settings": {
                 "reasoningEffort": "max"
@@ -154,12 +148,6 @@
               "id": "xhigh",
               "settings": {
                 "reasoningEffort": "xhigh"
-              }
-            },
-            {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
               }
             },
             {
@@ -212,12 +200,6 @@
               }
             },
             {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
-              }
-            },
-            {
               "id": "ultra",
               "settings": {
                 "reasoningEffort": "max"
@@ -264,12 +246,6 @@
               "id": "xhigh",
               "settings": {
                 "reasoningEffort": "xhigh"
-              }
-            },
-            {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
               }
             },
             {
@@ -322,12 +298,6 @@
               }
             },
             {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
-              }
-            },
-            {
               "id": "ultra",
               "settings": {
                 "reasoningEffort": "max"
@@ -374,12 +344,6 @@
               "id": "xhigh",
               "settings": {
                 "reasoningEffort": "xhigh"
-              }
-            },
-            {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
               }
             },
             {
@@ -430,12 +394,6 @@
               "id": "xhigh",
               "settings": {
                 "reasoningEffort": "xhigh"
-              }
-            },
-            {
-              "id": "max",
-              "settings": {
-                "reasoningEffort": "max"
               }
             },
             {
