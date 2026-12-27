@@ -25,7 +25,8 @@ without having to pay anything) with promo code **`WTHH7YCT5WGTRD6H`**:
 https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
 > **IMPORTANT: You MUST UNSUBSCRIBE (cancel) before the trial ends — otherwise it will deduct
-> money at the end of the next month when the free trial ends.**
+> money at the end of the next month when the free trial ends. Cancel the billing at
+> https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/billing (replace `YOUR_WORKSPACE_ID`).**
 
 ### Creating multiple accounts
 
