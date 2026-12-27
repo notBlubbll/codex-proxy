@@ -54,8 +54,9 @@ OpenAI; codex-proxy reuses its login.
 Either way, Codex saves the login in **`~/.codex/auth.json`**. That file is all codex-proxy needs.
 
 > **Tip:** if Codex models are restricted for your workspace, enable **All Open Source Software (OSS)**
-> under External access: **https://admin.openai.com/external-access** (workspace-specific:
-> `https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/external-access`).
+> under External access: **https://admin.openai.com/external-access**. The workspace-specific page
+> (`https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/external-access`) is optional — it inherits
+> the organization setting.
 
 **2. Install this plugin.** Copy this folder to `~/.config/opencode/plugins/codex-proxy/` (or add the
 folder to `plugins` in `opencode.json(c)`):
