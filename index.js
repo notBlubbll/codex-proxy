@@ -41,6 +41,7 @@
 
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -483,6 +484,75 @@ function importIdentityFile(file) {
   const target = cacheIdentity(parsed);
   if (!target) return { ok: false, file: abs, error: "could not write cached identity" };
   return { ok: true, file: abs, id: parsed.id, label: parsed.label, target };
+}
+
+// Locate the Codex CLI binary so the dashboard's "Add account" button can start
+// `codex login` for another ChatGPT account. Checks CODEX_PROXY_CODEX_BIN, PATH,
+// the Windows ChatGPT/Codex desktop install and common Unix locations.
+function findCodexBinary() {
+  const candidates = [];
+  const envBin = process.env.CODEX_PROXY_CODEX_BIN;
+  if (envBin) candidates.push(envBin);
+  const exts = process.platform === "win32"
+    ? (process.env.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  for (const dir of String(process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) candidates.push(path.join(dir, `codex${ext}`));
+  }
+  if (process.platform === "win32" && process.env.LOCALAPPDATA) {
+    try {
+      const base = path.join(process.env.LOCALAPPDATA, "OpenAI", "Codex", "bin");
+      for (const d of fs.readdirSync(base).sort().reverse()) candidates.push(path.join(base, d, "codex.exe"));
+    } catch {}
+  }
+  candidates.push(
+    path.join(HOME, ".local", "bin", "codex"),
+    path.join(HOME, ".codex", "bin", "codex"),
+    "/usr/local/bin/codex",
+    "/opt/homebrew/bin/codex",
+  );
+  for (const c of candidates) {
+    try { if (fs.statSync(c).isFile()) return c; } catch {}
+  }
+  return null;
+}
+
+// "Add account": cache every currently loaded identity (so the current login is
+// never lost), then start `codex login` detached. Completing the browser login
+// updates ~/.codex/auth.json; the next scan adopts the new identity while the
+// cached copy keeps the old one pooled.
+function startCodexLogin() {
+  ensureAccountsFresh();
+  const cached = [];
+  for (const acc of accounts.values()) {
+    if (isManagedIdentityFile(acc.file)) continue;
+    const target = cacheIdentity(acc);
+    if (target) cached.push({ id: acc.id, label: acc.label, file: path.basename(target) });
+  }
+  const bin = findCodexBinary();
+  if (!bin) {
+    return {
+      ok: true, started: false, cached,
+      message: "Codex CLI not found — sign in with the ChatGPT/Codex app; the previous account is cached automatically.",
+    };
+  }
+  try {
+    const child = spawn(bin, ["login"], { detached: true, stdio: "ignore", windowsHide: false });
+    child.on("error", (e) => log(`codex login spawn error: ${e?.message || e}`));
+    child.unref();
+    log(`started Codex login: ${bin} login`);
+    return {
+      ok: true, started: true, bin, cached,
+      message: "Codex login opened — sign in with the account you want to add. The previous account stays cached.",
+    };
+  } catch (e) {
+    log(`codex login spawn failed: ${e?.message || e}`);
+    return {
+      ok: false, started: false, cached, error: String(e?.message || e),
+      message: "Could not start Codex login — sign in with the ChatGPT/Codex app instead.",
+    };
+  }
 }
 
 function ensureAccountsFresh({ force = false } = {}) {
@@ -2428,6 +2498,7 @@ async function handleRequest(req, res) {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
     ensureAccountsFresh();
+    if (j.login === true) return sendJson(res, 200, startCodexLogin());
     if (j.reload === true) { ensureAccountsFresh({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
@@ -2713,6 +2784,7 @@ export const CodexRpc = {
     usage: { input: rpcSchema, output: rpcSchema },
     series: { input: rpcSchema, output: rpcSchema },
     accounts: { input: rpcSchema, output: rpcSchema },
+    addAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
 
@@ -2734,6 +2806,7 @@ export default {
             ensureAccountsFresh();
             return jsonSafe({ accounts: [...accounts.values()].map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })) });
           },
+          addAccount: async () => jsonSafe(startCodexLogin()),
         });
       }
     } catch (e) { log(`could not register the RPC surface: ${e?.stack || e}`); }
@@ -2766,6 +2839,8 @@ export const __test = {
   PRICING,
   stableUuid,
   parseAccountFile,
+  findCodexBinary,
+  startCodexLogin,
   modelDisplayInfo,
   opencodeEffortFor,
   opencodeVariantsFor,

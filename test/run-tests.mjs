@@ -1178,6 +1178,31 @@ await test("it: identities — capture, switch preserves old login, import, remo
   }
 });
 
+await test("it: POST /accounts {login:true} caches the current identity and starts codex login", async () => {
+  const mock = await startMock();
+  const fakeBin = process.env.ComSpec || process.env.SHELL || "/bin/true";
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_CODEX_BIN: fakeBin });
+  try {
+    const A = codexAuthFile({ email: "addme@example.com", accountId: "acct-addme", refreshToken: "rt-addme" });
+    proxy.writeAuth(A);
+    const accs = await (await fetch(`${proxy.base}/accounts`)).json();
+    const idA = accs.accounts[0].id;
+    const r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ login: true }) });
+    assert.equal(r.status, 200);
+    const j = await r.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.started, true);
+    assert.equal(j.cached.length, 1);
+    assert.equal(j.cached[0].id, idA);
+    assert.match(j.message, /Codex login opened/i);
+    assert.ok(fs.existsSync(path.join(accs.identitiesDir, j.cached[0].file)));
+    assert.equal(j.bin, fakeBin);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
 await test("gui: Codex dashboard modules render with the proxy payload shapes", () => {
   // gui/*.js are plain CommonJS loaded by Desktop as-is; the package itself is
   // "type": "module", so copy them to a temp dir without a package.json to require them.
@@ -1300,6 +1325,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(iModels > 0 && iErrors > iModels && iAccounts > iErrors, `section order models=${iModels} errors=${iErrors} accounts=${iAccounts}`);
     assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
     assert.ok(rendered.includes("$1.23 est."), "header cost");
+    assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
     // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "cost" }, true), view, { width: 440, active: true });

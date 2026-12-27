@@ -52,6 +52,7 @@ module.exports = plugin.defineWindow((ctx) => {
     Layout: service("Layout"),
     refresh: null,
     reload: null,
+    addAccount: null,
     onRender: null,
   };
   const bump = () => {
@@ -129,6 +130,26 @@ module.exports = plugin.defineWindow((ctx) => {
     bump();
   }
   env.reload = () => spawn(() => refresh(true));
+
+  // "Add account": asks the server to cache the current login and start
+  // `codex login` for another ChatGPT account, then refreshes the tab.
+  env.addAccount = () => spawn(async () => {
+    let out = null;
+    try {
+      if (env.Server && typeof env.Server.RpcAsync === "function") {
+        out = payload(await env.Server.RpcAsync("codex.panel", "addAccount", {}));
+      }
+    } catch (e) {
+      out = { ok: false, message: `Could not add account: ${String((e && e.message) || e)}` };
+    }
+    const msg = (out && out.message) || (out && out.ok === false ? "Could not add account" : "Codex login started");
+    try {
+      const toast = env.Toast;
+      const show = toast && (toast.Show || toast.ShowAsync);
+      if (typeof show === "function") show.call(toast, { title: msg, variant: out && out.ok === false ? "error" : "info" });
+    } catch {}
+    await refresh(true);
+  });
 
   let timer = null;
   const stopTimer = () => {

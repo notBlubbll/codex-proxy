@@ -108,8 +108,15 @@ function body(env, view, pal, v, innerW, padX) {
   // very bottom of the tab (the coralbricks-proxy Keys-section placement).
   const errors = ledger.buildErrors(env, view, pal, v, innerW);
   if (errors) parts.push(ui.col({ key: "sec-errors", w: "full", gap: 4 }, [sectionHeader("hdr-errors", "Recent errors"), errors]));
+  const addAccountBtn = ui.row(
+    { key: "accounts-add", role: "button", label: "Add account", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: "Start Codex login for another ChatGPT account", onPress: view.Handler(() => { if (env.addAccount) env.addAccount(); }) },
+    [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
+  );
   parts.push(ui.col({ key: "sec-accounts", w: "full", gap: 4 }, [
-    sectionHeader("hdr-accounts", "Accounts", ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" })),
+    sectionHeader("hdr-accounts", "Accounts", ui.row({ gap: 8, align: "center" }, [
+      ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
+      addAccountBtn,
+    ])),
     ledger.buildAccounts(env, view, pal, v, innerW),
   ]));
   return page(parts);

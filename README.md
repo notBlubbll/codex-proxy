@@ -53,6 +53,10 @@ OpenAI; codex-proxy reuses its login.
 
 Either way, Codex saves the login in **`~/.codex/auth.json`**. That file is all codex-proxy needs.
 
+> **Tip:** if Codex models are restricted for your workspace, enable **All Open Source Software (OSS)**
+> under External access: **https://admin.openai.com/external-access** (workspace-specific:
+> `https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/external-access`).
+
 **2. Install this plugin.** Copy this folder to `~/.config/opencode/plugins/codex-proxy/` (or add the
 folder to `plugins` in `opencode.json(c)`):
 
@@ -161,6 +165,11 @@ never loses the previous one:
   Codex auth file into the identity cache.
 - **Remove** — `POST /accounts {"remove": "acc-…"}` deletes a cached identity file (the live
   `~/.codex/auth.json` and external files are never deleted).
+- **Add account** — click **Add account** in the dashboard's Accounts section (or call
+  `POST /accounts {"login": true}`): the current login is cached and `codex login` is started
+  detached for the next ChatGPT account. After you finish the browser login, the new identity is
+  picked up automatically while the old one stays cached. If the Codex CLI is not found, sign in with
+  the ChatGPT/Codex app instead — the switch is still cached automatically.
 
 Every identity in the pool is used as follows:
 
@@ -203,9 +212,10 @@ bottom:
   API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a
   "Switch this session to …" action that calls `Composer.SetModel("codex", modelID)`.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
-- **Accounts** — the last section of the tab: cached identities and the live Codex login with label,
-  plan, source tag (`live` / `cached`), compact quota summary (`5-hour 4% · Weekly 1%`) and status
-  (live sessions, cooling countdown, login needed).
+- **Accounts** — the last section of the tab, with an **Add account** button next to the identity
+  count: cached identities and the live Codex login with label, plan, source tag (`live` / `cached`),
+  compact quota summary (`5-hour 4% · Weekly 1%`) and status (live sessions, cooling countdown, login
+  needed).
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
 **Codex** tab.
@@ -249,7 +259,7 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
 | `GET /status` | active streams, retries, identities (masked), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
-| `POST /accounts` | `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /accounts` | `{"login":true}` (cache current + start `codex login`), `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
 | `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
