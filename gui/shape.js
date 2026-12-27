@@ -74,6 +74,7 @@ function accountRows(status, now) {
       kind: (a && a.sourceKind) || ((a && a.primary) ? "codex-login" : (a && a.cached) ? "cached-identity" : "file"),
       primary: !!(a && a.primary),
       cached: !!(a && a.cached),
+      active: !!(a && a.active),
       opencode: !!(a && a.opencode),
       needsLogin: !!(a && a.needsLogin),
       needsLoginReason: (a && a.needsLoginReason) || "",
@@ -161,7 +162,7 @@ function binsOf(series, win, timeMode, cols) {
 // Codex login when it has quota data, otherwise the first identity that does.
 function quotaSource(accounts) {
   const withQuota = accounts.filter((a) => a.windows.length > 0);
-  return withQuota.find((a) => a.primary) || withQuota[0] || null;
+  return withQuota.find((a) => a.active) || withQuota.find((a) => a.primary) || withQuota[0] || null;
 }
 
 // Header hero: like Prism's plan-quota ring, lead with the highest quota window
@@ -228,9 +229,17 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
 
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);
-  const pick = quotaSource(accounts);
-  // Top blocks show a neutral identity label (acc1, acc2, …), never the account email.
-  const quotaBlocks = pick ? pick.windows.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
+  const pick = quotaSource(accounts) || accounts.find((a) => a.active) || accounts[0] || null;
+  // Top blocks show the active account's 5-hour and weekly windows with a neutral
+  // identity label (acc1, acc2, …), never the account email. When no quota has been
+  // observed yet the two blocks still render with a dash placeholder.
+  const windowsForPick = pick
+    ? (pick.windows.length ? pick.windows : [
+        { id: "fiveHour", label: "5-hour", pct: null, resetAt: 0, resetSec: 0 },
+        { id: "week", label: "Weekly", pct: null, resetAt: 0, resetSec: 0 },
+      ])
+    : [];
+  const quotaBlocks = pick ? windowsForPick.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
   return {
     win,
     now: num(now),

@@ -228,9 +228,10 @@ bottom:
   and the estimated API-equivalent cost (or tokens, requests, cache-hit % and cost when no quota is
   known yet), with `Today` (UTC midnight), `24h`, `7d`, `30d` and `All` switches.
 - **5-hour + Weekly usage blocks** — two separate Prism-style blocks right above "Tokens by model"
-  for the live Codex identity (or the first identity with quota data): clock icon, window label,
+  for the **active account** (or the first identity with quota data): clock icon, window label,
   percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
-  `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown.
+  `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown. When no
+  quota has been observed yet they render with a `—` placeholder.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
 - **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total
@@ -240,9 +241,12 @@ bottom:
   "Switch this session to …" action that calls `Composer.SetModel("codex", modelID)`.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
 - **Accounts** — the last section of the tab, with an **Add account** button next to the identity
-  count and a **Logout** button on every row: cached identities, OpenCode OAuth identities and the
-  live Codex login with label, plan, source tag (`live` / `cached` / `opencode`), compact quota summary
-  (`5-hour 4% · Weekly 1%`) and status (live sessions, cooling countdown, login needed).
+  count. Each identity row shows a neutral label (`acc1`, `acc2`, … — the email is hidden and only
+  appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars, a
+  **Set active** button (or an **Active** badge) and **Logout**. Setting an account active makes it
+  the preferred identity for new sessions, repins live sessions to it, and activates the matching
+  OpenCode credential when it is an OpenCode OAuth identity. The top usage blocks and header ring
+  follow the active account.
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
 **Codex** tab.
@@ -286,13 +290,13 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
 | `GET /status` | active streams, retries, identities (masked), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
-| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to `codex login`), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to `codex login`), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
 | `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
 
 The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`,
-`accounts`, `addAccount`, `logoutAccount`).
+`accounts`, `addAccount`, `logoutAccount`, `setActiveAccount`).
 
 ## Usage, cost and stored files
 

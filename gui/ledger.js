@@ -163,25 +163,41 @@ function buildQuotaBlocks(env, view, pal, v, innerW) {
   if (!v.quotaBlocks || v.quotaBlocks.length === 0) return null;
   const blockW = Math.max(96, Math.floor((innerW - 6) / 2) - 20);
   const blocks = v.quotaBlocks.map((w) => {
-    const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
+    const has = w.pct != null;
+    const pct = has ? Math.max(0, Math.min(100, Number(w.pct) || 0)) : 0;
     const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
-    const resetText = w.resetSec > 0 ? `resets in ${fmt.fmtCountdown(w.resetSec)}` : "quota window";
+    const resetText = has && w.resetSec > 0 ? `resets in ${fmt.fmtCountdown(w.resetSec)}` : "no quota data yet";
     const sub = [w.account || null, resetText].filter(Boolean).join(" · ");
-    const help = `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}`;
+    const help = has ? `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}` : `${w.account || "identity"} · ${w.label}: no quota data yet — Codex reports it after a request or via a Codex login`;
     return ui.col(
       { key: `quota-block-${w.id}`, grow: 1, minW: 0, gap: 5, px: 10, py: 8, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help },
       [
         ui.row({ w: "full", gap: 6, align: "center" }, [
           ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
           ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
-          ui.text(fmt.fmtPct(pct), { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
+          ui.text(has ? fmt.fmtPct(pct) : "—", { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
         ]),
-        miniBar(blockW, Math.round((pct / 100) * blockW), fill),
+        miniBar(blockW, has ? Math.round((pct / 100) * blockW) : 0, fill, has ? 1 : 0.35),
         ui.text(sub, { ...TINY, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
       ],
     );
   });
   return ui.row({ key: "quota-blocks", w: "full", gap: 6, align: "start" }, blocks);
+}
+
+// A compact inline usage bar for one account row: "5h" / "Wk" label, small
+// threshold-coloured track, percentage. Mirrors the top-of-tab Prism blocks.
+function accountInlineBar(key, label, w, barW) {
+  const has = !!(w && w.pct != null);
+  const pct = has ? Math.max(0, Math.min(100, Number(w.pct) || 0)) : 0;
+  const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
+  const resetText = has && w.resetSec > 0 ? ` · resets in ${fmt.fmtCountdown(w.resetSec)}` : "";
+  const help = has ? `${w.label} quota: ${fmt.fmtPct(pct)} used${resetText}` : `${label}: quota appears after the first request`;
+  return ui.row({ key, grow: 1, minW: 0, gap: 5, align: "center", help }, [
+    ui.text(label, { ...TINY, tabular: true, color: "text-faint", noWrap: true }),
+    miniBar(barW, has ? Math.round((pct / 100) * barW) : 0, fill, has ? 1 : 0.35),
+    rText(has ? fmt.fmtPct(pct) : "—", 34, { ...TINY, tabular: true, color: has ? "text-muted" : "text-faint", noWrap: true }),
+  ]);
 }
 
 function buildAccounts(env, view, pal, v, innerW) {
@@ -191,25 +207,44 @@ function buildAccounts(env, view, pal, v, innerW) {
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
     ]));
   } else {
+    const barW = Math.max(32, Math.min(76, Math.round(innerW * 0.11)));
     v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
       const tag = a.primary ? "live" : a.opencode ? "opencode" : a.cached ? "cached" : (a.source || "file");
-      const quotaText = a.windows.map((w) => `${w.label} ${fmt.fmtPct(w.pct)}`).join(" · ");
-      const sub = [a.plan ? a.plan : null, tag, quotaText || null].filter(Boolean).join(" · ");
+      const sub = [a.plan ? a.plan : null, tag, accountStatus(a)].filter(Boolean).join(" · ");
+      // Emails are hidden by default; show acc1/acc2/… and reveal the account
+      // email (plus details) in the row's hover tooltip.
+      const displayLabel = `acc${a.ordinal}`;
+      const setActiveBtn = a.active
+        ? ui.row({ key: `account-active-${a.id}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-1", border: "border-base", borderWidth: 0.5, help: `${displayLabel} is the active account` }, [
+            ui.text("Active", { ...MICRO, color: "text-muted", noWrap: true }),
+          ])
+        : ui.row(
+            { key: `account-set-active-${a.id}`, role: "button", label: `Set active account ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Use ${displayLabel} as the active account (${a.label}) for new sessions`, onPress: view.Handler(() => { if (env.setActiveAccount) env.setActiveAccount(a.id); }) },
+            [ui.text("Set active", { ...MICRO, color: "text-chrome", noWrap: true })],
+          );
       const logoutBtn = ui.row(
-        { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${a.label}`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
+        { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${a.label})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
+      const w5 = a.windows.find((w) => w.id === "fiveHour");
+      const wk = a.windows.find((w) => w.id === "week");
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
-      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 36, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
-        ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
-        ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
-          ui.text(a.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
-          ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+      rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 5, py: 6 }, [
+        ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, [
+          ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
+          ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
+            ui.text(displayLabel, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
+            ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+          ]),
+          setActiveBtn,
+          logoutBtn,
         ]),
-        rText(accountStatus(a), 78, { ...MICRO, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
-        logoutBtn,
+        ui.row({ w: "full", px: 12, pl: 31, gap: 10, align: "center" }, [
+          accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
+          accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
+        ]),
       ]));
     });
   }

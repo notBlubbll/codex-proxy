@@ -204,6 +204,8 @@ const runtime = (globalThis.__codexProxyRuntime ||= {
 });
 
 const accounts = (globalThis.__codexProxyAccounts ||= new Map()); // id -> Account
+const activeAccount = (globalThis.__codexProxyActiveAccount ||= { id: null }); // preferred identity for new/live sessions
+const quotaByEmail = (globalThis.__codexProxyQuotaByEmail ||= {}); // persisted last-known quota per account email
 const pins = (globalThis.__codexProxyPins ||= new Map()); // sessionID -> { account, ts }
 const sessions = (globalThis.__codexProxySessions ||= new Map()); // sessionID -> { last, requests, model, account }
 const refreshing = (globalThis.__codexProxyRefreshing ||= new Map()); // account id -> Promise
@@ -233,6 +235,12 @@ function loadState() {
   const j = safeParseJson((() => { try { return fs.readFileSync(STATE_FILE, "utf8"); } catch { return null; } })());
   if (!j) return;
   const now = Date.now();
+  if (typeof j.activeAccount === "string" && j.activeAccount) activeAccount.id = j.activeAccount;
+  if (isPlainObject(j.quotas)) {
+    for (const [email, q] of Object.entries(j.quotas)) {
+      if (typeof email === "string" && isPlainObject(q)) quotaByEmail[email.toLowerCase()] = q;
+    }
+  }
   if (isPlainObject(j.pins)) {
     for (const [sid, p] of Object.entries(j.pins)) {
       if (typeof sid !== "string") continue;
@@ -277,7 +285,7 @@ function saveStateNow() {
   stateDirty = false;
   const now = Date.now();
   prunePins(now);
-  const out = { version: 1, updated: now, pins: {}, sessions: {} };
+  const out = { version: 1, updated: now, activeAccount: activeAccount.id || null, quotas: quotaByEmail, pins: {}, sessions: {} };
   for (const [sid, p] of pins) out.pins[sid] = { account: p.account, ts: p.ts };
   for (const [sid, s] of sessions) {
     if (now - s.last > USAGE_RETENTION_MS) continue;
@@ -674,6 +682,7 @@ async function syncOpenCodeIdentities({ force = false } = {}) {
       const isNew = !accounts.has(id);
       acc.label = label;
       acc.email = email;
+      applySavedQuota(acc);
       acc.planType = meta.plan_type || acc.planType || "";
       acc.accessToken = value.access || acc.accessToken;
       acc.refreshToken = value.refresh || acc.refreshToken;
@@ -836,6 +845,31 @@ async function addAccount() {
 // "Logout": remove one identity. OpenCode OAuth credentials are revoked and
 // deleted through OpenCode's own API; file identities are removed from disk
 // (the live Codex login is cleared with `codex logout` when the CLI is found).
+// "Set active account": make this identity the preferred one for new sessions,
+// repin live sessions to it, and (for OpenCode OAuth identities) activate the
+// matching OpenCode credential through ctx.credential.activate.
+async function setActiveAccount(id) {
+  ensureAccountsFresh();
+  await syncOpenCodeIdentities({ force: true });
+  const visible = visibleAccounts();
+  const target = visible.find((a) => a.id === id || a.label === id || a.email === id) || accounts.get(id);
+  if (!target) return { ok: false, error: "not_found", message: `Account ${id} not found` };
+  activeAccount.id = target.id;
+  const now = Date.now();
+  for (const [sid, s] of sessions) {
+    if (now - s.last <= SESSION_LIVE_MS) setPin(sid, target.id);
+  }
+  saveStateNow();
+  if (target.format === "opencode" && target.opencodeCredentialId && globalThis.__codexProxyPluginCtx?.credential?.activate) {
+    try {
+      await globalThis.__codexProxyPluginCtx.credential.activate({ credentialID: target.opencodeCredentialId });
+    } catch (e) { log(`opencode credential activate failed: ${e?.message || e}`); }
+  }
+  const ordinal = visible.findIndex((a) => a.id === target.id) + 1;
+  log(`active account set: ${target.label} (${target.id})`);
+  return { ok: true, active: target.id, label: target.label, message: `Active account set to acc${ordinal || 1}` };
+}
+
 async function logoutAccount(id) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
@@ -900,6 +934,7 @@ async function logoutAccount(id) {
     log(`logged out identity ${acc.label} (${acc.file})`);
   }
   for (const [sid, p] of [...pins]) if (removedIds.has(p.account)) pins.delete(sid);
+  if (removedIds.has(activeAccount.id)) activeAccount.id = null;
   saveStateNow();
   if (!removedIds.size) return { ok: false, error: errors[0] || "logout failed", message: `Could not log out ${target.label}: ${errors[0] || "unknown error"}` };
   return { ok: true, loggedOut: target.id, removed: removedIds.size, label: target.label, message: `Logged out ${target.label}` };
@@ -980,6 +1015,7 @@ function ensureAccountsFresh({ force = false } = {}) {
       log(`account loaded: ${parsed.label} (${parsed.planType}) from ${parsed.file}`);
     }
   }
+  for (const acc of accounts.values()) applySavedQuota(acc);
 }
 
 function adoptFileFields(acc, parsed) {
@@ -1186,6 +1222,82 @@ function captureQuota(acc, headers) {
   const credits = num("x-codex-credits-balance");
   if (credits !== undefined) q.creditsBalance = credits;
   q.updatedAt = now;
+  if (acc.email && (pUsed !== undefined || sUsed !== undefined)) {
+    quotaByEmail[acc.email.toLowerCase()] = { ...q };
+    scheduleStateSave();
+  }
+}
+
+function applySavedQuota(acc) {
+  if (!acc || acc.quota || !acc.email) return;
+  const saved = quotaByEmail[String(acc.email).toLowerCase()];
+  if (saved) acc.quota = { ...saved };
+}
+
+// Codex login accounts can read plan usage directly from ChatGPT's wham/usage
+// endpoint (the same data the official client's /status shows). This gives the
+// 5-hour and weekly windows even before a request has passed through.
+const WHAM_USAGE_URL = process.env.CODEX_PROXY_USAGE_URL || "https://chatgpt.com/backend-api/wham/usage";
+const whamState = (globalThis.__codexProxyWham ||= { last: new Map() });
+
+async function refreshWhamQuota(acc) {
+  if (!acc || acc.format === "opencode" || !acc.email || acc.needsLogin) return;
+  const last = whamState.last.get(acc.id) || 0;
+  if (Date.now() - last < 60_000) return;
+  whamState.last.set(acc.id, Date.now());
+  try {
+    const token = await getFreshToken(acc);
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      Originator: ORIGINATOR,
+      "User-Agent": USER_AGENT_DEFAULT,
+      Version: CLIENT_VERSION,
+    };
+    if (acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
+    const res = await fetch(WHAM_USAGE_URL, { headers, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return;
+    const j = await res.json().catch(() => null);
+    const rl = j && j.rate_limit;
+    if (!rl) return;
+    const parseWin = (w) => {
+      if (!w || typeof w !== "object") return null;
+      const pct = Number(w.used_percent);
+      const winSec = Number(w.limit_window_seconds);
+      const resetAt = Number(w.reset_at) > 0
+        ? Number(w.reset_at) * 1000
+        : (Number(w.reset_after_seconds) > 0 ? Date.now() + Number(w.reset_after_seconds) * 1000 : 0);
+      return { pct: Number.isFinite(pct) ? pct : null, winMin: Number.isFinite(winSec) && winSec > 0 ? winSec / 60 : null, resetAt };
+    };
+    const p = parseWin(rl.primary_window);
+    const s = parseWin(rl.secondary_window);
+    const q = acc.quota || (acc.quota = {});
+    let changed = false;
+    for (const w of [p, s]) {
+      if (!w || w.pct == null) continue;
+      if (w.winMin && Math.abs(w.winMin - 300) < 5) {
+        q.primaryUsedPercent = w.pct; q.primaryResetAt = w.resetAt; q.primaryWindowMinutes = Math.round(w.winMin); changed = true;
+      } else if (w.winMin && Math.abs(w.winMin - 10080) < 60) {
+        q.secondaryUsedPercent = w.pct; q.secondaryResetAt = w.resetAt; q.secondaryWindowMinutes = Math.round(w.winMin); changed = true;
+      } else if (w === p) {
+        q.primaryUsedPercent = w.pct; q.primaryResetAt = w.resetAt; if (w.winMin) q.primaryWindowMinutes = Math.round(w.winMin); changed = true;
+      } else {
+        q.secondaryUsedPercent = w.pct; q.secondaryResetAt = w.resetAt; if (w.winMin) q.secondaryWindowMinutes = Math.round(w.winMin); changed = true;
+      }
+    }
+    if (typeof j.plan_type === "string" && j.plan_type) { q.planType = j.plan_type; if (!acc.planType) acc.planType = j.plan_type; }
+    if (changed) {
+      q.updatedAt = Date.now();
+      quotaByEmail[String(acc.email).toLowerCase()] = { ...q };
+      scheduleStateSave();
+    }
+  } catch (e) {
+    log(`wham usage fetch failed for ${acc.label}: ${e?.message || e}`);
+  }
+}
+
+async function refreshAllQuotas() {
+  await Promise.allSettled([...accounts.values()].filter((a) => a.format !== "opencode" && !a.needsLogin).map((a) => refreshWhamQuota(a)));
 }
 
 function usableAccount(acc, now = Date.now()) {
@@ -1265,6 +1377,17 @@ function selectAccount(sessionID, tried) {
     if (pin.account !== pinned.id) setPin(sessionID, pinned.id);
     return pinned;
   }
+  // "Set active account": the chosen identity leads for new sessions (existing
+  // sessions are repinned when it is set). Falls back to normal selection when
+  // it is cooling down, needs login, or already failed this request.
+  if (activeAccount.id && !tried.has(activeAccount.id)) {
+    const preferred = visibleAccountFor(activeAccount.id);
+    if (preferred && usableAccount(preferred, now)) {
+      if (preferred.id !== activeAccount.id) activeAccount.id = preferred.id;
+      setPin(sessionID, preferred.id);
+      return preferred;
+    }
+  }
   const list = visibleAccounts().filter((a) => usableAccount(a, now) && !tried.has(a.id));
   if (!list.length) return null;
   list.sort((a, b) =>
@@ -1302,6 +1425,7 @@ function accountSummary(acc) {
     sourceKind: isOpenCode ? "opencode-oauth" : primary ? "codex-login" : cached ? "cached-identity" : "file",
     primary,
     cached,
+    active: activeAccount.id === acc.id,
     opencode: isOpenCode,
     opencodeMethod: isOpenCode ? (acc.opencodeMethod || null) : null,
     format: acc.format,
@@ -2920,10 +3044,11 @@ async function handleRequest(req, res) {
     return res.end();
   }
   if (method === "GET" && (p === "/health" || p === "/healthz")) return sendJson(res, 200, { ok: true, service: "codex-proxy", version: VERSION });
-  if (method === "GET" && p === "/status") { await syncOpenCodeIdentities(); return sendJson(res, 200, statusReport()); }
+  if (method === "GET" && p === "/status") { await syncOpenCodeIdentities(); await refreshAllQuotas(); return sendJson(res, 200, statusReport()); }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
     await syncOpenCodeIdentities();
+    await refreshAllQuotas();
     const list = visibleAccounts().map(accountSummary);
     return sendJson(res, 200, {
       accounts: list,
@@ -2950,6 +3075,8 @@ async function handleRequest(req, res) {
     ensureAccountsFresh();
     if (j.login === true) return sendJson(res, 200, await addAccount());
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
+    if (typeof j.setActive === "string") return sendJson(res, 200, await setActiveAccount(j.setActive));
+    if (typeof j.active === "string") return sendJson(res, 200, await setActiveAccount(j.active));
     if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: visibleAccounts().map(accountSummary) }); }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
@@ -3237,6 +3364,7 @@ export const CodexRpc = {
     accounts: { input: rpcSchema, output: rpcSchema },
     addAccount: { input: rpcSchema, output: rpcSchema },
     logoutAccount: { input: rpcSchema, output: rpcSchema },
+    setActiveAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
 
@@ -3251,6 +3379,7 @@ export default {
         await ctx.rpc.register(CodexRpc, {
           status: async () => {
             await syncOpenCodeIdentities();
+            await refreshAllQuotas();
             return jsonSafe(statusReport());
           },
           usage: async () => jsonSafe(usageReport()),
@@ -3261,10 +3390,12 @@ export default {
           accounts: async () => {
             ensureAccountsFresh();
             await syncOpenCodeIdentities();
+            await refreshAllQuotas();
             return jsonSafe({ accounts: visibleAccounts().map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: (visibleAccountFor(p.account) || { id: p.account }).id, ts: p.ts })) });
           },
           addAccount: async () => jsonSafe(await addAccount()),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
+          setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
         });
       }
     } catch (e) { log(`could not register the RPC surface: ${e?.stack || e}`); }

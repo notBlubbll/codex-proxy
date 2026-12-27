@@ -1203,6 +1203,52 @@ await test("it: POST /accounts {login:true} caches the current identity and star
   }
 });
 
+await test("it: Set active account prefers it for new sessions and reports active flag", async () => {
+  const mock = await startMock();
+  const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "active ok" });
+  let usedAuth = "";
+  mock.state.handler = (body, headers, res) => {
+    usedAuth = headers.authorization;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const b of blocks) res.write(b);
+    res.end();
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-active-"));
+  const extraDir = path.join(dir, "extra");
+  fs.mkdirSync(extraDir, { recursive: true });
+  const A = codexAuthFile({ email: "aa@example.com", accountId: "acct-aa", refreshToken: "rt-aa", expiresInSec: 7200 });
+  const B = codexAuthFile({ email: "bb@example.com", accountId: "acct-bb", refreshToken: "rt-bb", expiresInSec: 7200 });
+  fs.writeFileSync(path.join(extraDir, "a.json"), JSON.stringify(A));
+  fs.writeFileSync(path.join(extraDir, "b.json"), JSON.stringify(B));
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_AUTH_DIR: extraDir });
+  try {
+    let accs = await (await fetch(`${proxy.base}/accounts`)).json();
+    const idA = accs.accounts.find((x) => x.source === "a.json").id;
+    const idB = accs.accounts.find((x) => x.source === "b.json").id;
+    let r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ setActive: idB }) });
+    assert.equal(r.status, 200);
+    let j = await r.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.active, idB);
+    accs = await (await fetch(`${proxy.base}/accounts`)).json();
+    assert.equal(accs.accounts.find((x) => x.id === idB).active, true);
+    assert.equal(accs.accounts.find((x) => x.id === idA).active, false);
+    // a brand-new session (no pin) uses the active account
+    r = await fetch(`${proxy.base}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json", "x-opencode-session-id": "ses_active_new" },
+      body: JSON.stringify({ model: "gpt-5.6-luna", input: "hi", stream: false }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(usedAuth, `Bearer ${B.tokens.access_token}`);
+    const st = await (await fetch(`${proxy.base}/status`)).json();
+    assert.equal(st.pins.find((p) => p.session === "ses_active_new").account, idB);
+  } finally {
+    await proxy.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+    mock.server.close();
+  }
+});
+
 await test("gui: Codex dashboard modules render with the proxy payload shapes", () => {
   // gui/*.js are plain CommonJS loaded by Desktop as-is; the package itself is
   // "type": "module", so copy them to a temp dir without a package.json to require them.
@@ -1251,7 +1297,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const series = { window: "24h", bins: Array.from({ length: 48 }, (_, i) => ({ start: now - (48 - i) * 1800000, end: now - (47 - i) * 1800000, requests: i === 40 || i === 46 ? 1 : 0, tokens: i === 40 ? 15000 : i === 46 ? 10000 : 0, input: 0, output: 0, cached: 0, cost: i === 40 ? 0.4 : i === 46 ? 0.83 : 0, model: i === 40 ? "gpt-5.6-luna" : i === 46 ? "gpt-5.6-sol" : null })) };
     const status = {
       accounts: [
-        { id: "acc-1", label: "alice@example.com", plan: "team", source: "auth.json", sourceKind: "codex-login", primary: true, cached: false, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 12, secondaryUsedPercent: 44, primaryResetAt: now + 3600e3, secondaryResetAt: now + 86400e3 }, liveSessions: 1, cooldownUntil: 0 },
+        { id: "acc-1", label: "alice@example.com", plan: "team", source: "auth.json", sourceKind: "codex-login", primary: true, cached: false, active: true, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 12, secondaryUsedPercent: 44, primaryResetAt: now + 3600e3, secondaryResetAt: now + 86400e3 }, liveSessions: 1, cooldownUntil: 0 },
         { id: "acc-2", label: "bob@example.com", plan: "plus", source: "codex-work-acc-2.json", sourceKind: "cached-identity", primary: false, cached: true, needsLogin: false, cooling: true, cooldownUntil: now + 600e3, quota: { primaryUsedPercent: 100, secondaryUsedPercent: 90 }, liveSessions: 0 },
       ],
       recentErrors: [{ at: now - 5000, kind: "upstream", status: 429, model: "gpt-5.6-luna", detail: "usage_limit_reached The usage limit has been reached" }],
@@ -1326,6 +1372,12 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
     assert.ok(rendered.includes("$1.23 est."), "header cost");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
+    assert.ok(rendered.includes('"account-set-active-acc-2"') && rendered.includes('"account-active-acc-1"'), "Set active buttons / active badge");
+    assert.ok(rendered.includes('"account-bar-5h-acc-1"') && rendered.includes('"account-bar-wk-acc-1"'), "small 5h + weekly bars inside each account");
+    assert.ok(rendered.includes('"account-logout-acc-1"'), "Logout button per account");
+    // email is hidden in the row title (acc1/acc2 shown); it only appears in hover help
+    assert.ok(rendered.includes('"text","args":["acc1"') || rendered.includes('"acc1"'), "neutral acc label");
+    assert.equal(v.accounts[0].active, true);
     // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "cost" }, true), view, { width: 440, active: true });
