@@ -839,58 +839,70 @@ async function addAccount() {
 async function logoutAccount(id) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
-  const acc = accounts.get(id) || [...accounts.values()].find((a) => a.id === id || a.label === id || a.email === id);
-  if (!acc) return { ok: false, error: "not_found", message: `Account ${id} not found` };
-  if (acc.format === "opencode") {
-    try {
-      const form = new URLSearchParams({ token: acc.refreshToken || "", token_type_hint: "refresh_token", client_id: acc.clientID || "" });
-      await fetch(OPENCODE_REVOKE_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "opencode" },
-        body: form.toString(),
-        signal: AbortSignal.timeout(8000),
-      }).catch(() => {});
-    } catch {}
-    try {
-      const q = opencodeLocationQuery();
-      const credId = acc.opencodeCredentialId || acc.id.replace(/^oc-/, "");
-      await opencodeApiRequest("DELETE", `/api/credential/${encodeURIComponent(credId)}${q ? `?${q}` : ""}`);
-    } catch (e) {
-      log(`OpenCode credential delete failed for ${acc.label}: ${e?.message || e}`);
-      return { ok: false, error: String(e?.message || e), message: `Could not log out ${acc.label}: ${e?.message || e}` };
-    }
-    accounts.delete(acc.id);
-    for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
-    saveStateNow();
-    log(`logged out OpenCode identity ${acc.label}`);
-    return { ok: true, loggedOut: acc.id, label: acc.label, message: `Logged out ${acc.label}` };
-  }
-  const removeCachedCopies = () => {
+  const target = accounts.get(id) || [...accounts.values()].find((a) => a.id === id || a.label === id || a.email === id);
+  if (!target) return { ok: false, error: "not_found", message: `Account ${id} not found` };
+  // Logging out an account removes every credential for it: OpenCode OAuth
+  // credential(s), the live Codex login and cached copies sharing its email.
+  const key = canonicalAccountKey(target);
+  const group = [...accounts.values()].filter((a) => a.id === target.id || canonicalAccountKey(a) === key);
+  const removedIds = new Set();
+  const errors = [];
+  const removeCachedCopiesFor = (accId) => {
     try {
       for (const name of fs.readdirSync(IDENTITIES_DIR)) {
         if (!name.toLowerCase().endsWith(".json")) continue;
         const f = path.join(IDENTITIES_DIR, name);
         const p = parseAccountFile(f);
-        if (p && p.id === acc.id) { try { fs.unlinkSync(f); } catch {} }
+        if (p && p.id === accId) { try { fs.unlinkSync(f); } catch {} }
       }
     } catch {}
   };
-  if (path.resolve(acc.file) === PRIMARY_AUTH_FILE) {
-    const bin = findCodexBinary();
-    let done = false;
-    if (bin) {
-      try { const r = spawnSync(bin, ["logout"], { timeout: 8000, windowsHide: true }); done = r.status === 0; } catch {}
+  for (const acc of group) {
+    if (removedIds.has(acc.id)) continue;
+    if (acc.format === "opencode") {
+      try {
+        const form = new URLSearchParams({ token: acc.refreshToken || "", token_type_hint: "refresh_token", client_id: acc.clientID || "" });
+        await fetch(OPENCODE_REVOKE_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "opencode" },
+          body: form.toString(),
+          signal: AbortSignal.timeout(8000),
+        }).catch(() => {});
+      } catch {}
+      try {
+        const q = opencodeLocationQuery();
+        const credId = acc.opencodeCredentialId || acc.id.replace(/^oc-/, "");
+        await opencodeApiRequest("DELETE", `/api/credential/${encodeURIComponent(credId)}${q ? `?${q}` : ""}`);
+      } catch (e) {
+        const msg = String(e?.message || e);
+        log(`OpenCode credential delete failed for ${acc.label}: ${msg}`);
+        errors.push(msg);
+        continue;
+      }
+      accounts.delete(acc.id);
+      removedIds.add(acc.id);
+      log(`logged out OpenCode identity ${acc.label}`);
+      continue;
     }
-    if (!done) { try { fs.unlinkSync(acc.file); done = true; } catch {} }
-  } else {
-    try { fs.unlinkSync(acc.file); } catch {}
+    if (path.resolve(acc.file) === PRIMARY_AUTH_FILE) {
+      const bin = findCodexBinary();
+      let done = false;
+      if (bin) {
+        try { const r = spawnSync(bin, ["logout"], { timeout: 8000, windowsHide: true }); done = r.status === 0; } catch {}
+      }
+      if (!done) { try { fs.unlinkSync(acc.file); done = true; } catch {} }
+    } else {
+      try { fs.unlinkSync(acc.file); } catch {}
+    }
+    removeCachedCopiesFor(acc.id);
+    accounts.delete(acc.id);
+    removedIds.add(acc.id);
+    log(`logged out identity ${acc.label} (${acc.file})`);
   }
-  removeCachedCopies();
-  accounts.delete(acc.id);
-  for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
+  for (const [sid, p] of [...pins]) if (removedIds.has(p.account)) pins.delete(sid);
   saveStateNow();
-  log(`logged out identity ${acc.label} (${acc.file})`);
-  return { ok: true, loggedOut: acc.id, label: acc.label, message: `Logged out ${acc.label}` };
+  if (!removedIds.size) return { ok: false, error: errors[0] || "logout failed", message: `Could not log out ${target.label}: ${errors[0] || "unknown error"}` };
+  return { ok: true, loggedOut: target.id, removed: removedIds.size, label: target.label, message: `Logged out ${target.label}` };
 }
 
 function ensureAccountsFresh({ force = false } = {}) {
@@ -1185,14 +1197,75 @@ function quotaScore(acc) {
   return (Number(q.primaryUsedPercent) || 0) + (Number(q.secondaryUsedPercent) || 0) / 4;
 }
 
+// One ChatGPT account can be present through several credentials at once: the
+// live ~/.codex/auth.json login, a cached copy, and OpenCode's own ChatGPT OAuth
+// credential(s) for the same email. They share the same account/quota, so the
+// pool is deduplicated by email for selection and display. Priority:
+// OpenCode token-sharing > OpenCode legacy OAuth > live Codex login > file/cache.
+function canonicalAccountKey(acc) {
+  const email = String(acc?.email || "").trim().toLowerCase();
+  return email ? `email:${email}` : `id:${acc?.id || ""}`;
+}
+
+function accountRank(acc) {
+  if (acc.format === "opencode") return acc.opencodeMethod === "chatgpt-token-sharing" ? 4 : 3;
+  try { if (path.resolve(acc.file) === PRIMARY_AUTH_FILE) return 2; } catch {}
+  return 1;
+}
+
+function visibleAccounts() {
+  const best = new Map();
+  for (const acc of accounts.values()) {
+    const key = canonicalAccountKey(acc);
+    const prev = best.get(key);
+    if (!prev) { best.set(key, acc); continue; }
+    const score = (a) => accountRank(a) * 1e16 + (Number(a.expiresAt) || 0);
+    if (score(acc) > score(prev)) best.set(key, acc);
+  }
+  let primaryEmail = "";
+  for (const a of accounts.values()) {
+    if (a.format === "opencode") continue;
+    try {
+      if (path.resolve(a.file) === PRIMARY_AUTH_FILE) { primaryEmail = String(a.email || "").trim().toLowerCase(); break; }
+    } catch {}
+  }
+  const winners = [...best.values()];
+  // Credentials for the same account share quota; keep the freshest snapshot visible.
+  for (const w of winners) {
+    const key = canonicalAccountKey(w);
+    for (const a of accounts.values()) {
+      if (a === w || canonicalAccountKey(a) !== key || !a.quota) continue;
+      if (!w.quota || (a.quota.updatedAt || 0) > (w.quota.updatedAt || 0)) w.quota = a.quota;
+    }
+  }
+  const order = (x) => {
+    const email = String(x.email || "").trim().toLowerCase();
+    if (email && email === primaryEmail) return 0;
+    if (x.format === "opencode") return 1;
+    return 2;
+  };
+  winners.sort((a, b) => order(a) - order(b) || a.id.localeCompare(b.id));
+  return winners;
+}
+
+function visibleAccountFor(id) {
+  const acc = accounts.get(id);
+  if (!acc) return undefined;
+  const vis = visibleAccounts();
+  if (vis.some((a) => a.id === acc.id)) return acc;
+  const key = canonicalAccountKey(acc);
+  return vis.find((a) => canonicalAccountKey(a) === key);
+}
+
 function selectAccount(sessionID, tried) {
   const now = Date.now();
   const pin = pins.get(sessionID);
-  if (pin) {
-    const a = accounts.get(pin.account);
-    if (a && usableAccount(a, now) && !tried.has(a.id)) return a;
+  const pinned = pin ? visibleAccountFor(pin.account) : undefined;
+  if (pinned && usableAccount(pinned, now) && !tried.has(pinned.id)) {
+    if (pin.account !== pinned.id) setPin(sessionID, pinned.id);
+    return pinned;
   }
-  const list = [...accounts.values()].filter((a) => usableAccount(a, now) && !tried.has(a.id));
+  const list = visibleAccounts().filter((a) => usableAccount(a, now) && !tried.has(a.id));
   if (!list.length) return null;
   list.sort((a, b) =>
     liveSessionCount(a.id, now) - liveSessionCount(b.id, now) ||
@@ -1200,7 +1273,7 @@ function selectAccount(sessionID, tried) {
     (a.lastUsedAt || 0) - (b.lastUsedAt || 0) ||
     a.id.localeCompare(b.id));
   const chosen = list[0];
-  if (!pin || !accounts.get(pin.account) || !usableAccount(accounts.get(pin.account), now) || tried.has(pin.account)) {
+  if (!pinned || !usableAccount(pinned, now) || tried.has(pinned.id)) {
     setPin(sessionID, chosen.id);
   }
   return chosen;
@@ -1208,7 +1281,7 @@ function selectAccount(sessionID, tried) {
 
 function hasRetryableAccount() {
   const now = Date.now();
-  for (const a of accounts.values()) {
+  for (const a of visibleAccounts()) {
     if (a.needsLogin) continue;
     if (a.cooldownUntil > now) continue;
     return true;
@@ -1760,8 +1833,8 @@ function statusReport() {
     model: runtime.model,
     updated: runtime.updated,
     upstream: UPSTREAM_BASE,
-    accounts: [...accounts.values()].map(accountSummary),
-    pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })),
+    accounts: visibleAccounts().map(accountSummary),
+    pins: [...pins].map(([sid, p]) => ({ session: sid, account: (visibleAccountFor(p.account) || { id: p.account }).id, ts: p.ts })),
     sessions: live.slice(0, 50),
     today: todayAgg,
     refreshed: usage.refreshed,
@@ -2851,12 +2924,12 @@ async function handleRequest(req, res) {
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
     await syncOpenCodeIdentities();
-    const list = [...accounts.values()].map(accountSummary);
+    const list = visibleAccounts().map(accountSummary);
     return sendJson(res, 200, {
       accounts: list,
-      pins: [...pins].map(([sid, pin]) => ({ session: sid, account: pin.account, ts: pin.ts })),
+      pins: [...pins].map(([sid, pin]) => ({ session: sid, account: (visibleAccountFor(pin.account) || { id: pin.account }).id, ts: pin.ts })),
       identitiesDir: IDENTITIES_DIR,
-      counts: { total: list.length, cached: list.filter((a) => a.cached).length, primary: list.filter((a) => a.primary).length },
+      counts: { total: list.length, cached: list.filter((a) => a.cached).length, primary: list.filter((a) => a.primary).length, opencode: list.filter((a) => a.opencode).length },
     });
   }
   if (method === "GET" && p === "/usage") return sendJson(res, 200, usageReport());
@@ -2877,7 +2950,7 @@ async function handleRequest(req, res) {
     ensureAccountsFresh();
     if (j.login === true) return sendJson(res, 200, await addAccount());
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
-    if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
+    if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: visibleAccounts().map(accountSummary) }); }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
     if (j.capture === true) {
@@ -2888,7 +2961,7 @@ async function handleRequest(req, res) {
         if (target) cached.push({ id: acc.id, label: acc.label, file: path.basename(target) });
       }
       ensureAccountsFresh({ force: true });
-      return sendJson(res, 200, { ok: true, cached, accounts: [...accounts.values()].map(accountSummary) });
+      return sendJson(res, 200, { ok: true, cached, accounts: visibleAccounts().map(accountSummary) });
     }
     // Import one or more Codex auth files (e.g. copies of ~/.codex/auth.json from other
     // PCs / Codex homes) into the managed identities directory.
@@ -2896,7 +2969,7 @@ async function handleRequest(req, res) {
       const files = Array.isArray(j.import) ? j.import : [j.import];
       const results = files.map((f) => importIdentityFile(f));
       ensureAccountsFresh({ force: true });
-      return sendJson(res, 200, { ok: results.every((r) => r.ok), results, accounts: [...accounts.values()].map(accountSummary) });
+      return sendJson(res, 200, { ok: results.every((r) => r.ok), results, accounts: visibleAccounts().map(accountSummary) });
     }
     // Remove a cached identity (never the live ~/.codex/auth.json or an external file).
     if (typeof j.remove === "string") {
@@ -2908,7 +2981,7 @@ async function handleRequest(req, res) {
       for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
       saveStateNow();
       ensureAccountsFresh({ force: true });
-      return sendJson(res, 200, { ok: true, removed: acc.id, accounts: [...accounts.values()].map(accountSummary) });
+      return sendJson(res, 200, { ok: true, removed: acc.id, accounts: visibleAccounts().map(accountSummary) });
     }
     if (j.refresh === true) {
       const results = [];
@@ -2920,7 +2993,7 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
     }
     if (j.pin && typeof j.pin === "object" && typeof j.pin.session === "string" && typeof j.pin.account === "string") {
-      const target = [...accounts.values()].find((a) => a.id === j.pin.account || a.label === j.pin.account || a.email === j.pin.account);
+      const target = visibleAccounts().find((a) => a.id === j.pin.account || a.label === j.pin.account || a.email === j.pin.account) || [...accounts.values()].find((a) => a.id === j.pin.account || a.label === j.pin.account || a.email === j.pin.account);
       if (!target) return sendJson(res, 404, jsonError(`account ${j.pin.account} not found`, "invalid_request_error"));
       setPin(j.pin.session, target.id);
       saveStateNow();
@@ -3188,7 +3261,7 @@ export default {
           accounts: async () => {
             ensureAccountsFresh();
             await syncOpenCodeIdentities();
-            return jsonSafe({ accounts: [...accounts.values()].map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })) });
+            return jsonSafe({ accounts: visibleAccounts().map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: (visibleAccountFor(p.account) || { id: p.account }).id, ts: p.ts })) });
           },
           addAccount: async () => jsonSafe(await addAccount()),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),

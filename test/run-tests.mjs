@@ -1125,7 +1125,7 @@ await test("it: identities — capture, switch preserves old login, import, remo
     assert.equal(bRow.primary, true);
     assert.equal(bRow.label, "be…@example.com");
     const afterSwitch = await (await fetch(`${proxy.base}/accounts`)).json();
-    assert.deepEqual(afterSwitch.counts, { total: 2, cached: 1, primary: 1 });
+    assert.deepEqual(afterSwitch.counts, { total: 2, cached: 1, primary: 1, opencode: 0 });
 
     // the preserved identity still serves requests when pinned
     r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: { session: "ses_ident", account: idA } }) });

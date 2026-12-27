@@ -186,6 +186,12 @@ never loses the previous one:
   deletes the cached file; for the live `~/.codex/auth.json` it runs `codex logout` (or removes the
   file) and drops cached copies of that identity.
 
+The same ChatGPT account can exist through several credentials at once (OpenCode OAuth, the live
+`~/.codex/auth.json` login, a cached copy). They are deduplicated by email into **one** visible
+identity — OpenCode token-sharing OAuth is preferred, then legacy OpenCode OAuth, then the live Codex
+login, then cached copies — and share the freshest quota snapshot. **Logout** removes every credential
+for that account.
+
 Every identity in the pool is used as follows:
 
 - **One session, one identity.** The first request of an OpenCode session
