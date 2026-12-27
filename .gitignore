@@ -1,0 +1,12 @@
+# Runtime state and logs (never commit credentials or usage data)
+.codex-proxy.log
+.codex-proxy.json
+.codex-usage.json
+.codex-usage.jsonl
+.codex-models.json
+*.tmp
+
+node_modules/
+
+# OpenCode automation checkpoint (local only)
+.mind-automation-state.json

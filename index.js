@@ -1,0 +1,2400 @@
+// codex-proxy/index.js — OpenCode V2 plugin: a local OpenAI-only proxy that turns
+// Codex / ChatGPT OAuth logins into the ChatGPT Codex model provider for OpenCode.
+//
+// Modelled on two projects:
+//   - CLIProxyAPI (github.com/router-for-me/CLIProxyAPI): its OpenAI side is the
+//     Codex OAuth account pool — auth.json / CLIProxyAPI auth files, token refresh at
+//     https://auth.openai.com/oauth/token (client_id app_EMoamEEZ73f0CkXaXp7hrann),
+//     requests to https://chatgpt.com/backend-api/codex/responses with the Codex
+//     dialect headers (Originator: codex-tui, ChatGPT-Account-ID, Session-Id,
+//     X-Codex-Routing-Hint) and Responses body normalisation (store:false,
+//     stream:true, include reasoning.encrypted_content, role system→developer, ...).
+//   - coralbricks-proxy (github.com/notBlubbll/coralbricks-proxy): the OpenCode V2
+//     plugin shape — a server started from setup(ctx) in every plugin load, a local
+//     loopback HTTP proxy, per-session account pinning, pre-commit buffered SSE
+//     validation/retries, patient retry classes, usage accounting and the panel RPC.
+//
+// Only OpenAI is implemented. No Claude / Gemini / Grok / Kimi / Meta / Devin.
+//
+// Routes (default http://127.0.0.1:17340):
+//   POST /v1/responses            OpenAI Responses API (native pass-through to Codex,
+//                                 stream or non-stream)
+//   POST /v1/chat/completions     OpenAI Chat Completions translated to Responses
+//   GET  /v1/models               Codex model catalog (OpenAI list shape)
+//   GET  /status                  proxy / account / quota / session status
+//   GET  /accounts                registered Codex accounts (never tokens)
+//   POST /accounts                {"pin":{...}} {"unpin":"ses_.."} {"refresh":true} {"reload":true}
+//   GET  /usage                   token usage windows (24h / 7d / 30d / all)
+//
+// Credentials: the proxy owns them. Codex OAuth accounts are read from
+// ~/.codex/auth.json (Codex CLI / Desktop), extra files in CODEX_PROXY_AUTH_FILES,
+// ~/.codex-proxy/accounts/*.json and CLIProxyAPI's ~/.cli-proxy-api/codex-*.json.
+// Refreshed tokens are written back to the source file (Codex keeps working).
+//
+// Environment overrides:
+//   CODEX_PROXY_PORT (17340), CODEX_PROXY_UPSTREAM (https://chatgpt.com/backend-api/codex),
+//   CODEX_PROXY_TOKEN_URL, CODEX_PROXY_AUTH_FILES, CODEX_PROXY_AUTH_DIR,
+//   CODEX_PROXY_STATE, CODEX_PROXY_USAGE_JSONL, CODEX_PROXY_USAGE_JSON, CODEX_PROXY_LOG,
+//   CODEX_PROXY_CLIENT_VERSION (0.180.0), CODEX_PROXY_RETRY_BUDGET_MS (600000),
+//   CODEX_PROXY_MAX_ATTEMPTS (12), CODEX_PROXY_KEEPALIVE_MS (15000),
+//   CODEX_PROXY_UPSTREAM_IDLE_MS (900000), CODEX_PROXY_NO_REGISTER=1.
+
+import { createServer, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+
+const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
+const VERSION = "1.0.0";
+const LISTEN_HOST = "127.0.0.1";
+const PORT_DEFAULT = 17340;
+const UPSTREAM_DEFAULT = "https://chatgpt.com/backend-api/codex";
+const TOKEN_URL_DEFAULT = "https://auth.openai.com/oauth/token";
+const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const ORIGINATOR = "codex-tui";
+const USER_AGENT_DEFAULT = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
+const CLIENT_VERSION_DEFAULT = "0.180.0";
+const PROVIDER_ID = "codex";
+const RESPONSES_PACKAGE = "@opencode/ai/providers/openai-compatible/responses";
+const HOME = os.homedir();
+const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
+const UPSTREAM_BASE = (process.env.CODEX_PROXY_UPSTREAM || UPSTREAM_DEFAULT).replace(/\/+$/, "");
+const TOKEN_URL = process.env.CODEX_PROXY_TOKEN_URL || TOKEN_URL_DEFAULT;
+const CLIENT_VERSION = process.env.CODEX_PROXY_CLIENT_VERSION || CLIENT_VERSION_DEFAULT;
+const STATE_FILE = process.env.CODEX_PROXY_STATE || path.join(PLUGIN_DIR, ".codex-proxy.json");
+const USAGE_JSONL = process.env.CODEX_PROXY_USAGE_JSONL || path.join(PLUGIN_DIR, ".codex-usage.jsonl");
+const USAGE_JSON = process.env.CODEX_PROXY_USAGE_JSON || path.join(PLUGIN_DIR, ".codex-usage.json");
+const LOG_FILE = process.env.CODEX_PROXY_LOG || path.join(PLUGIN_DIR, ".codex-proxy.log");
+const MODELS_CACHE_FILE = process.env.CODEX_PROXY_STATE
+  ? path.join(path.dirname(process.env.CODEX_PROXY_STATE), ".codex-models.json")
+  : path.join(PLUGIN_DIR, ".codex-models.json");
+const MAX_ATTEMPTS = Math.max(1, Number(process.env.CODEX_PROXY_MAX_ATTEMPTS) || 12);
+const RETRY_BUDGET_MS = Math.max(1000, Number(process.env.CODEX_PROXY_RETRY_BUDGET_MS) || 10 * 60 * 1000);
+const KEEPALIVE_MS = Math.max(50, Number(process.env.CODEX_PROXY_KEEPALIVE_MS) || 15_000);
+const UPSTREAM_IDLE_MS = Math.max(5000, Number(process.env.CODEX_PROXY_UPSTREAM_IDLE_MS) || 15 * 60 * 1000);
+const HEADER_TIMEOUT_MS = Math.max(1000, Number(process.env.CODEX_PROXY_HEADER_TIMEOUT_MS) || 60_000);
+const REFRESH_MARGIN_MS = 120_000;
+const SESSION_LIVE_MS = 30 * 60 * 1000;
+const SESSION_PIN_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+const USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const USAGE_MAX_BYTES = 5 * 1024 * 1024;
+const MAX_RECENT_ERRORS = 25;
+
+// ---------------------------------------------------------------------------
+// Logging / tiny utilities
+// ---------------------------------------------------------------------------
+
+function log(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`;
+  try { fs.appendFileSync(LOG_FILE, line); } catch {}
+  // OpenCode's server may run plugin stderr on a closed pipe (async EPIPE), so only
+  // echo to stderr on explicit request (useful when running standalone in a terminal).
+  if (process.env.CODEX_PROXY_STDERR === "1") {
+    try { process.stderr.write(line); } catch {}
+  }
+}
+
+function sha1hex(s) {
+  return crypto.createHash("sha1").update(String(s)).digest("hex");
+}
+
+function stableUuid(seed) {
+  const b = crypto.createHash("sha1").update(String(seed)).digest();
+  b[6] = (b[6] & 0x0f) | 0x50;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const h = b.subarray(0, 16).toString("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
+}
+
+function maskSecret(s) {
+  const t = String(s || "");
+  if (!t) return "";
+  if (t.length <= 12) return `${t.slice(0, 2)}…${t.slice(-2)}`;
+  return `${t.slice(0, 4)}…${t.slice(-4)}`;
+}
+
+function maskEmail(e) {
+  const t = String(e || "");
+  const at = t.indexOf("@");
+  if (at <= 1) return t;
+  return `${t.slice(0, 2)}…${t.slice(at)}`;
+}
+
+function safeParseJson(text) {
+  try { return JSON.parse(text); } catch { return null; }
+}
+
+function isPlainObject(v) {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+function sleep(ms, isCancelled) {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, Math.max(0, ms));
+    if (isCancelled) {
+      const tick = setInterval(() => {
+        if (isCancelled()) { clearTimeout(t); clearInterval(tick); resolve(); }
+      }, 100);
+      tick.unref?.();
+    }
+  });
+}
+
+function stampOf(file) {
+  try {
+    const st = fs.statSync(file);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch { return ""; }
+}
+
+function ensureDirFor(file) {
+  try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch {}
+}
+
+function atomicWriteFile(file, data) {
+  ensureDirFor(file);
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, data, { mode: 0o600 });
+  try {
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try {
+      fs.copyFileSync(tmp, file);
+    } finally {
+      try { fs.unlinkSync(tmp); } catch {}
+    }
+    if (e && e.code !== "EPERM" && e.code !== "EACCES") throw e;
+  }
+}
+
+function openaiError(message, type = "api_error", code = null, param = null) {
+  return { error: { message: String(message || "error"), type: type || "api_error", param: param ?? null, code: code ?? null } };
+}
+
+function jsonError(message, type, code) {
+  return openaiError(message, type, code);
+}
+
+// ---------------------------------------------------------------------------
+// Runtime shared slots (survive plugin hot reloads)
+// ---------------------------------------------------------------------------
+
+const runtime = (globalThis.__codexProxyRuntime ||= {
+  active: 0,
+  reqSeq: 0,
+  retries: 0,
+  attempts: 0,
+  model: null,
+  updated: 0,
+  streams: new Map(),
+  recentErrors: [],
+  lastCatalog: null,
+});
+
+const accounts = (globalThis.__codexProxyAccounts ||= new Map()); // id -> Account
+const pins = (globalThis.__codexProxyPins ||= new Map()); // sessionID -> { account, ts }
+const sessions = (globalThis.__codexProxySessions ||= new Map()); // sessionID -> { last, requests, model, account }
+const refreshing = (globalThis.__codexProxyRefreshing ||= new Map()); // account id -> Promise
+const usage = (globalThis.__codexProxyUsage ||= {
+  loaded: false,
+  records: [],
+  lifetime: {},
+  refreshed: 0,
+  writeTimer: null,
+});
+let stateDirty = false;
+let stateWriteTimer = null;
+let lastAccountScan = 0;
+
+function pushRecentError(rec) {
+  const r = { at: Date.now(), ...rec };
+  runtime.recentErrors.unshift(r);
+  if (runtime.recentErrors.length > MAX_RECENT_ERRORS) runtime.recentErrors.length = MAX_RECENT_ERRORS;
+  return r;
+}
+
+// ---------------------------------------------------------------------------
+// State file (pins + session activity)
+// ---------------------------------------------------------------------------
+
+function loadState() {
+  const j = safeParseJson((() => { try { return fs.readFileSync(STATE_FILE, "utf8"); } catch { return null; } })());
+  if (!j) return;
+  const now = Date.now();
+  if (isPlainObject(j.pins)) {
+    for (const [sid, p] of Object.entries(j.pins)) {
+      if (typeof sid !== "string") continue;
+      if (typeof p === "string") pins.set(sid, { account: p, ts: now });
+      else if (isPlainObject(p) && typeof p.account === "string") pins.set(sid, { account: p.account, ts: Number(p.ts) || now });
+    }
+  }
+  if (isPlainObject(j.sessions)) {
+    for (const [sid, s] of Object.entries(j.sessions)) {
+      if (!isPlainObject(s)) continue;
+      sessions.set(sid, {
+        last: Number(s.last) || 0,
+        requests: Number(s.requests) || 0,
+        model: typeof s.model === "string" ? s.model : null,
+        account: typeof s.account === "string" ? s.account : null,
+      });
+    }
+  }
+  prunePins(now);
+}
+
+function prunePins(now = Date.now()) {
+  for (const [sid, p] of [...pins]) {
+    const s = sessions.get(sid);
+    const last = Math.max(p.ts || 0, s?.last || 0);
+    if (now - last > SESSION_PIN_TTL_MS) pins.delete(sid);
+  }
+}
+
+function scheduleStateSave() {
+  stateDirty = true;
+  if (stateWriteTimer) return;
+  stateWriteTimer = setTimeout(() => {
+    stateWriteTimer = null;
+    saveStateNow();
+  }, 1500);
+  stateWriteTimer.unref?.();
+}
+
+function saveStateNow() {
+  if (!stateDirty) return;
+  stateDirty = false;
+  const now = Date.now();
+  prunePins(now);
+  const out = { version: 1, updated: now, pins: {}, sessions: {} };
+  for (const [sid, p] of pins) out.pins[sid] = { account: p.account, ts: p.ts };
+  for (const [sid, s] of sessions) {
+    if (now - s.last > USAGE_RETENTION_MS) continue;
+    out.sessions[sid] = s;
+  }
+  try { atomicWriteFile(STATE_FILE, JSON.stringify(out, null, 2) + "\n"); } catch (e) { log(`state save failed: ${e?.message || e}`); }
+}
+
+function setPin(sessionID, accountID) {
+  const prev = pins.get(sessionID);
+  if (prev && prev.account === accountID) { prev.ts = Date.now(); scheduleStateSave(); return; }
+  pins.set(sessionID, { account: accountID, ts: Date.now() });
+  const s = sessions.get(sessionID);
+  if (s) s.account = accountID;
+  scheduleStateSave();
+}
+
+function touchSession(sessionID, accountID, model) {
+  const s = sessions.get(sessionID) || { last: 0, requests: 0, model: null, account: null };
+  s.last = Date.now();
+  s.requests++;
+  s.model = model;
+  s.account = accountID;
+  sessions.set(sessionID, s);
+  const p = pins.get(sessionID);
+  if (p && p.account === accountID) p.ts = s.last;
+  scheduleStateSave();
+}
+
+function liveSessionCount(accountID, now = Date.now()) {
+  let n = 0;
+  for (const [sid, s] of sessions) {
+    if (s.account !== accountID) continue;
+    if (now - s.last <= SESSION_LIVE_MS) n++;
+  }
+  return n;
+}
+
+// ---------------------------------------------------------------------------
+// Accounts: reading Codex OAuth credentials from ~/.codex/auth.json,
+// extra auth files and CLIProxyAPI's ~/.cli-proxy-api/codex-*.json
+// ---------------------------------------------------------------------------
+
+function decodeJwtClaims(token) {
+  if (typeof token !== "string") return null;
+  const parts = token.split(".");
+  if (parts.length < 2) return null;
+  try {
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const pad = b64.length % 4 ? "=".repeat(4 - (b64.length % 4)) : "";
+    return JSON.parse(Buffer.from(b64 + pad, "base64").toString("utf8"));
+  } catch { return null; }
+}
+
+function parseAccountFile(file) {
+  let raw;
+  try {
+    const st = fs.statSync(file);
+    if (!st.isFile()) return null;
+    raw = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch { return null; }
+  if (!isPlainObject(raw)) return null;
+  if (typeof raw.type === "string" && raw.type !== "codex" && !raw.tokens) return null;
+
+  let format = null;
+  let tokens = null;
+  if (isPlainObject(raw.tokens)) {
+    format = "codex";
+    tokens = raw.tokens;
+  } else if (typeof raw.access_token === "string" || typeof raw.refresh_token === "string") {
+    format = "cli-proxy";
+    tokens = {
+      access_token: raw.access_token,
+      refresh_token: raw.refresh_token,
+      id_token: raw.id_token,
+      account_id: raw.account_id,
+    };
+  }
+  if (!format || !tokens) return null;
+  const accessToken = typeof tokens.access_token === "string" ? tokens.access_token : "";
+  const refreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token : "";
+  const idToken = typeof tokens.id_token === "string" ? tokens.id_token : "";
+  if (!accessToken && !refreshToken) return null;
+  // Codex API-key mode (auth_mode: "apikey") is not a ChatGPT subscription login.
+  if (raw.auth_mode && raw.auth_mode !== "chatgpt") return null;
+
+  const idClaims = decodeJwtClaims(idToken);
+  const atClaims = decodeJwtClaims(accessToken);
+  const authInfo = (idClaims && idClaims["https://api.openai.com/auth"]) || (atClaims && atClaims["https://api.openai.com/auth"]) || {};
+  const accountId = String(tokens.account_id || raw.account_id || authInfo.chatgpt_account_id || "").trim();
+  const email = String(raw.email || (idClaims && idClaims.email) || (atClaims && atClaims.email) || "").trim();
+  const planType = String(raw.plan_type || authInfo.chatgpt_plan_type || "free").trim();
+  let expiresAt = 0;
+  if (atClaims && Number.isFinite(atClaims.exp)) expiresAt = atClaims.exp * 1000;
+  if (!expiresAt) {
+    const expStr = raw.expired || raw.expires_at;
+    if (expStr) expiresAt = Date.parse(expStr) || 0;
+  }
+  if (!expiresAt) expiresAt = Date.now() + 60 * 60 * 1000;
+
+  const idSeed = accountId || `file:${path.resolve(file)}`;
+  return {
+    id: `acc-${sha1hex(idSeed).slice(0, 10)}`,
+    file,
+    format,
+    fileStamp: stampOf(file),
+    label: email || (accountId ? accountId.slice(0, 8) : path.basename(file)),
+    email,
+    accountId,
+    planType,
+    accessToken,
+    refreshToken,
+    idToken,
+    expiresAt,
+    lastRefresh: typeof raw.last_refresh === "string" ? raw.last_refresh : null,
+    needsLogin: false,
+    needsLoginReason: null,
+    cooldownUntil: 0,
+    cooldownReason: null,
+    quota: null,
+    lastUsedAt: 0,
+  };
+}
+
+function collectAccountFiles() {
+  const out = [];
+  const add = (file, filter) => {
+    try {
+      if (filter && !filter(path.basename(file))) return;
+      const st = fs.statSync(file);
+      if (st.isFile()) out.push(path.resolve(file));
+    } catch {}
+  };
+  add(path.join(CODEX_HOME, "auth.json"));
+  const extraDirs = [];
+  if (process.env.CODEX_PROXY_AUTH_DIR) extraDirs.push(...process.env.CODEX_PROXY_AUTH_DIR.split(/[;,]/).map((s) => s.trim()).filter(Boolean));
+  extraDirs.push(path.join(CODEX_HOME, "auths"), path.join(HOME, ".codex-proxy", "accounts"));
+  for (const dir of extraDirs) {
+    try {
+      for (const name of fs.readdirSync(dir).sort()) {
+        if (name.toLowerCase().endsWith(".json")) add(path.join(dir, name));
+      }
+    } catch {}
+  }
+  // CLIProxyAPI's Codex auth files (read/write; same auth schema).
+  try {
+    const cpaDir = path.join(HOME, ".cli-proxy-api");
+    for (const name of fs.readdirSync(cpaDir).sort()) {
+      if (/^codex.*\.json$/i.test(name)) add(path.join(cpaDir, name));
+    }
+  } catch {}
+  if (process.env.CODEX_PROXY_AUTH_FILES) {
+    for (const f of process.env.CODEX_PROXY_AUTH_FILES.split(/[;,]/).map((s) => s.trim()).filter(Boolean)) add(f);
+  }
+  // dedupe paths
+  return [...new Set(out)];
+}
+
+function ensureAccountsFresh({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - lastAccountScan < (accounts.size ? 3000 : 0)) return;
+  lastAccountScan = now;
+  const files = collectAccountFiles();
+  const seenFiles = new Set(files);
+  const seenAccounts = new Set();
+
+  // Drop accounts whose source file disappeared.
+  for (const [id, acc] of [...accounts]) {
+    if (!seenFiles.has(acc.file)) {
+      accounts.delete(id);
+      log(`account removed (file gone): ${acc.label} (${acc.file})`);
+    }
+  }
+
+  for (const file of files) {
+    const stamp = stampOf(file);
+    if (!stamp) continue;
+    // existing account for this file?
+    let existing = null;
+    for (const acc of accounts.values()) if (acc.file === file) { existing = acc; break; }
+    if (existing && !force && existing.fileStamp === stamp) {
+      if (seenAccounts.has(existing.id)) continue;
+      seenAccounts.add(existing.id);
+      continue;
+    }
+    if (existing && existing.fileStamp !== stamp) {
+      // disk changed (we refreshed it, or Codex logged in again): re-read
+      const parsed = parseAccountFile(file);
+      if (parsed) {
+        adoptFileFields(existing, parsed);
+        existing.fileStamp = stamp;
+        seenAccounts.add(existing.id);
+        continue;
+      }
+    }
+    if (!existing || force) {
+      const parsed = parseAccountFile(file);
+      if (!parsed) continue;
+      // dedupe the same OpenAI account across multiple source files (first priority wins:
+      // ~/.codex/auth.json first, then extra dirs, then CLIProxyAPI files)
+      if (seenAccounts.has(parsed.id)) continue;
+      seenAccounts.add(parsed.id);
+      const prev = accounts.get(parsed.id);
+      if (prev) {
+        adoptFileFields(prev, parsed);
+        prev.file = parsed.file;
+        prev.format = parsed.format;
+        prev.fileStamp = parsed.fileStamp;
+      } else {
+        accounts.set(parsed.id, parsed);
+        log(`account loaded: ${parsed.label} (${parsed.planType}) from ${parsed.file}`);
+      }
+    }
+  }
+}
+
+function adoptFileFields(acc, parsed) {
+  // Adopt tokens from disk if they actually changed (e.g. Codex CLI refreshed them),
+  // or if the account had been flagged as needing login (a fresh login fixes it).
+  const changed = parsed.accessToken !== acc.accessToken || parsed.refreshToken !== acc.refreshToken;
+  if (changed || acc.needsLogin) {
+    acc.accessToken = parsed.accessToken;
+    acc.refreshToken = parsed.refreshToken;
+    acc.idToken = parsed.idToken || acc.idToken;
+    acc.expiresAt = parsed.expiresAt;
+    acc.accountId = parsed.accountId || acc.accountId;
+    acc.email = parsed.email || acc.email;
+    acc.planType = parsed.planType || acc.planType;
+    acc.lastRefresh = parsed.lastRefresh || acc.lastRefresh;
+    acc.label = parsed.label || acc.label;
+    acc.needsLogin = false;
+    acc.needsLoginReason = null;
+    if (changed) log(`account tokens adopted from disk: ${acc.label}`);
+  }
+  acc.format = parsed.format || acc.format;
+}
+
+function persistAccount(acc) {
+  let raw = {};
+  try { raw = JSON.parse(fs.readFileSync(acc.file, "utf8")); } catch {}
+  if (!isPlainObject(raw)) raw = {};
+  const iso = new Date().toISOString();
+  if (acc.format === "codex") {
+    raw.auth_mode = raw.auth_mode || "chatgpt";
+    if (!isPlainObject(raw.tokens)) raw.tokens = {};
+    raw.tokens.access_token = acc.accessToken;
+    if (acc.refreshToken) raw.tokens.refresh_token = acc.refreshToken;
+    if (acc.idToken) raw.tokens.id_token = acc.idToken;
+    if (acc.accountId) raw.tokens.account_id = acc.accountId;
+    raw.last_refresh = iso;
+  } else {
+    raw.type = raw.type || "codex";
+    raw.access_token = acc.accessToken;
+    if (acc.refreshToken) raw.refresh_token = acc.refreshToken;
+    if (acc.idToken) raw.id_token = acc.idToken;
+    if (acc.accountId) raw.account_id = acc.accountId;
+    if (acc.email) raw.email = acc.email;
+    if (acc.planType) raw.plan_type = acc.planType;
+    raw.last_refresh = iso;
+    raw.expired = new Date(acc.expiresAt).toISOString();
+  }
+  atomicWriteFile(acc.file, JSON.stringify(raw, null, 2) + "\n");
+  acc.fileStamp = stampOf(acc.file);
+}
+
+const REFRESH_FATAL_CODES = new Set([
+  "refresh_token_reused", "refresh_token_expired", "refresh_token_invalidated",
+  "token_revoked", "invalid_grant", "invalid_client", "invalid_request", "refresh_token_missing",
+]);
+
+class RefreshError extends Error {
+  constructor(message, { code = null, fatal = false, status = 0 } = {}) {
+    super(message);
+    this.name = "RefreshError";
+    this.code = code;
+    this.fatal = fatal;
+    this.status = status;
+  }
+}
+
+async function performRefresh(acc) {
+  // Someone else (Codex CLI/app) may have refreshed this file already: adopt it first.
+  try {
+    const parsed = parseAccountFile(acc.file);
+    if (parsed && parsed.accessToken && parsed.accessToken !== acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
+      adoptFileFields(acc, parsed);
+      log(`adopted externally refreshed token for ${acc.label}`);
+      return acc.accessToken;
+    }
+    if (parsed && parsed.accessToken === acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
+      acc.expiresAt = parsed.expiresAt;
+      return acc.accessToken;
+    }
+  } catch {}
+  if (!acc.refreshToken) {
+    throw new RefreshError(`account ${acc.label} has no refresh_token; sign in again with codex login`, { code: "refresh_token_missing", fatal: true });
+  }
+  const form = new URLSearchParams({
+    client_id: CLIENT_ID,
+    grant_type: "refresh_token",
+    refresh_token: acc.refreshToken,
+    scope: "openid profile email",
+  });
+  let res;
+  try {
+    res = await fetch(TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) {
+    throw new RefreshError(`token refresh network error: ${e?.message || e}`, { fatal: false });
+  }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    const j = safeParseJson(text);
+    const err = (j && (j.error?.code || j.error || j.code)) || "";
+    const code = typeof err === "string" ? err : (err.code || err.type || "");
+    const desc = j?.error_description || j?.error?.message || j?.error || text.slice(0, 300);
+    const fatal = res.status === 400 || res.status === 401 || REFRESH_FATAL_CODES.has(code);
+    // Another process may have won the refresh race — re-read the file before failing fatally.
+    if (fatal) {
+      try {
+        const parsed = parseAccountFile(acc.file);
+        if (parsed && parsed.accessToken && parsed.accessToken !== acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
+          adoptFileFields(acc, parsed);
+          acc.needsLogin = false;
+          acc.needsLoginReason = null;
+          log(`refresh race: adopted newer file token for ${acc.label}`);
+          return acc.accessToken;
+        }
+      } catch {}
+    }
+    throw new RefreshError(`token refresh failed (${res.status}${code ? ` ${code}` : ""}): ${typeof desc === "string" ? desc : JSON.stringify(desc)}`, {
+      code: typeof code === "string" ? code : null,
+      fatal,
+      status: res.status,
+    });
+  }
+  const j = safeParseJson(text);
+  if (!isPlainObject(j) || !j.access_token || !j.refresh_token) {
+    throw new RefreshError("token refresh response missing access_token/refresh_token", { fatal: false });
+  }
+  const claims = decodeJwtClaims(j.id_token);
+  const authInfo = (claims && claims["https://api.openai.com/auth"]) || {};
+  acc.idToken = j.id_token || acc.idToken;
+  acc.accessToken = j.access_token;
+  acc.refreshToken = j.refresh_token;
+  if (authInfo.chatgpt_account_id) acc.accountId = authInfo.chatgpt_account_id;
+  if (claims?.email) acc.email = claims.email;
+  if (authInfo.chatgpt_plan_type) acc.planType = authInfo.chatgpt_plan_type;
+  acc.label = acc.email || acc.label;
+  const exp = Number.isFinite(Number(j.expires_in)) && Number(j.expires_in) > 0
+    ? Date.now() + Number(j.expires_in) * 1000
+    : (decodeJwtClaims(j.access_token)?.exp ? decodeJwtClaims(j.access_token).exp * 1000 : Date.now() + 3600_000);
+  const atExp = decodeJwtClaims(j.access_token)?.exp;
+  acc.expiresAt = atExp ? atExp * 1000 : exp;
+  acc.lastRefresh = new Date().toISOString();
+  acc.needsLogin = false;
+  acc.needsLoginReason = null;
+  persistAccount(acc);
+  usage.refreshed++;
+  log(`refreshed account ${acc.label} (expires ${new Date(acc.expiresAt).toISOString()})`);
+  return acc.accessToken;
+}
+
+async function getFreshToken(acc, { force = false } = {}) {
+  if (!force && acc.accessToken && acc.expiresAt > Date.now() + REFRESH_MARGIN_MS) return acc.accessToken;
+  let p = refreshing.get(acc.id);
+  if (!p) {
+    p = performRefresh(acc).finally(() => refreshing.delete(acc.id));
+    refreshing.set(acc.id, p);
+  }
+  try {
+    return await p;
+  } catch (e) {
+    if (e instanceof RefreshError && e.fatal) {
+      acc.needsLogin = true;
+      acc.needsLoginReason = e.message;
+      log(`account ${acc.label} needs login: ${e.message}`);
+    }
+    throw e;
+  }
+}
+
+function captureQuota(acc, headers) {
+  if (!headers) return;
+  const num = (name) => {
+    const v = headers[name] ?? headers[name.toLowerCase()];
+    if (v == null) return undefined;
+    const n = Number(Array.isArray(v) ? v[0] : v);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const q = acc.quota || (acc.quota = {});
+  const pUsed = num("x-codex-primary-used-percent");
+  const sUsed = num("x-codex-secondary-used-percent");
+  const pReset = num("x-codex-primary-reset-at");
+  const sReset = num("x-codex-secondary-reset-at");
+  const pResetAfter = num("x-codex-primary-reset-after-seconds");
+  const sResetAfter = num("x-codex-secondary-reset-after-seconds");
+  const now = Date.now();
+  if (pUsed !== undefined) q.primaryUsedPercent = pUsed;
+  if (sUsed !== undefined) q.secondaryUsedPercent = sUsed;
+  if (pReset !== undefined) q.primaryResetAt = pReset > 10_000_000_000 ? pReset : pReset * 1000;
+  else if (pResetAfter !== undefined) q.primaryResetAt = now + pResetAfter * 1000;
+  if (sReset !== undefined) q.secondaryResetAt = sReset > 10_000_000_000 ? sReset : sReset * 1000;
+  else if (sResetAfter !== undefined) q.secondaryResetAt = now + sResetAfter * 1000;
+  const plan = headers["x-codex-plan-type"] ?? headers["x-codex-plan-type".toLowerCase()];
+  if (plan) q.planType = String(Array.isArray(plan) ? plan[0] : plan);
+  const activeLimit = headers["x-codex-active-limit"];
+  if (activeLimit) q.activeLimit = String(Array.isArray(activeLimit) ? activeLimit[0] : activeLimit);
+  const credits = num("x-codex-credits-balance");
+  if (credits !== undefined) q.creditsBalance = credits;
+  q.updatedAt = now;
+}
+
+function usableAccount(acc, now = Date.now()) {
+  return !!acc && !acc.needsLogin && !(acc.cooldownUntil > now);
+}
+
+function quotaScore(acc) {
+  const q = acc.quota || {};
+  return (Number(q.primaryUsedPercent) || 0) + (Number(q.secondaryUsedPercent) || 0) / 4;
+}
+
+function selectAccount(sessionID, tried) {
+  const now = Date.now();
+  const pin = pins.get(sessionID);
+  if (pin) {
+    const a = accounts.get(pin.account);
+    if (a && usableAccount(a, now) && !tried.has(a.id)) return a;
+  }
+  const list = [...accounts.values()].filter((a) => usableAccount(a, now) && !tried.has(a.id));
+  if (!list.length) return null;
+  list.sort((a, b) =>
+    liveSessionCount(a.id, now) - liveSessionCount(b.id, now) ||
+    quotaScore(a) - quotaScore(b) ||
+    (a.lastUsedAt || 0) - (b.lastUsedAt || 0) ||
+    a.id.localeCompare(b.id));
+  const chosen = list[0];
+  if (!pin || !accounts.get(pin.account) || !usableAccount(accounts.get(pin.account), now) || tried.has(pin.account)) {
+    setPin(sessionID, chosen.id);
+  }
+  return chosen;
+}
+
+function hasRetryableAccount() {
+  const now = Date.now();
+  for (const a of accounts.values()) {
+    if (a.needsLogin) continue;
+    if (a.cooldownUntil > now) continue;
+    return true;
+  }
+  return false;
+}
+
+function accountSummary(acc) {
+  const q = acc.quota || {};
+  return {
+    id: acc.id,
+    label: maskEmail(acc.label || acc.email || acc.id),
+    plan: acc.planType || q.planType || null,
+    source: path.basename(acc.file),
+    format: acc.format,
+    needsLogin: !!acc.needsLogin,
+    needsLoginReason: acc.needsLogin ? acc.needsLoginReason : null,
+    expiresAt: acc.expiresAt,
+    expiresInSec: Math.max(0, Math.round((acc.expiresAt - Date.now()) / 1000)),
+    cooldownUntil: acc.cooldownUntil || 0,
+    cooldownReason: acc.cooldownReason || null,
+    cooling: (acc.cooldownUntil || 0) > Date.now(),
+    quota: acc.quota ? {
+      primaryUsedPercent: q.primaryUsedPercent ?? null,
+      primaryResetAt: q.primaryResetAt ?? null,
+      secondaryUsedPercent: q.secondaryUsedPercent ?? null,
+      secondaryResetAt: q.secondaryResetAt ?? null,
+      activeLimit: q.activeLimit ?? null,
+      creditsBalance: q.creditsBalance ?? null,
+      updatedAt: q.updatedAt ?? null,
+    } : null,
+    liveSessions: liveSessionCount(acc.id),
+    lastUsedAt: acc.lastUsedAt || 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Model catalog (Codex client models endpoint, fallback ~/.codex/models_cache.json)
+// ---------------------------------------------------------------------------
+
+const catalog = (globalThis.__codexProxyCatalog ||= { models: null, fetchedAt: 0, source: null });
+
+function catalogFromCacheFile() {
+  for (const file of [path.join(CODEX_HOME, "models_cache.json"), MODELS_CACHE_FILE]) {
+    const j = safeParseJson((() => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } })());
+    if (isPlainObject(j) && Array.isArray(j.models) && j.models.length) return j.models;
+  }
+  return null;
+}
+
+function normalizeCatalogModels(list) {
+  const out = [];
+  const seen = new Set();
+  for (const m of list || []) {
+    if (!isPlainObject(m) || typeof m.slug !== "string" || !m.slug) continue;
+    if (m.supported_in_api === false) continue;
+    if (seen.has(m.slug)) continue;
+    seen.add(m.slug);
+    out.push(m);
+  }
+  return out;
+}
+
+async function fetchCatalogFromUpstream(acc, token) {
+  if (!acc || !token) return null;
+  const url = `${UPSTREAM_BASE}/models?client_version=${encodeURIComponent(CLIENT_VERSION)}`;
+  const headers = {
+    Accept: "application/json",
+    Authorization: `Bearer ${token}`,
+    Originator: ORIGINATOR,
+    "User-Agent": USER_AGENT_DEFAULT,
+    Version: CLIENT_VERSION,
+  };
+  if (acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
+  let res;
+  try {
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
+  } catch (e) {
+    log(`catalog fetch network error: ${e?.message || e}`);
+    return null;
+  }
+  if (!res.ok) {
+    log(`catalog fetch HTTP ${res.status}`);
+    return null;
+  }
+  const j = await res.json().catch(() => null);
+  if (!isPlainObject(j) || !Array.isArray(j.models)) return null;
+  return normalizeCatalogModels(j.models);
+}
+
+async function refreshCatalog({ force = false } = {}) {
+  if (!force && catalog.models && Date.now() - catalog.fetchedAt < 10 * 60 * 1000) return catalog.models;
+  ensureAccountsFresh();
+  const acc = [...accounts.values()].find((a) => !a.needsLogin);
+  if (acc) {
+    try {
+      const token = await getFreshToken(acc);
+      const models = await fetchCatalogFromUpstream(acc, token);
+      if (models && models.length) {
+        catalog.models = models;
+        catalog.fetchedAt = Date.now();
+        catalog.source = "upstream";
+        try { atomicWriteFile(MODELS_CACHE_FILE, JSON.stringify({ fetchedAt: Date.now(), models }, null, 2) + "\n"); } catch {}
+        return catalog.models;
+      }
+    } catch (e) {
+      log(`catalog fetch skipped: ${e?.message || e}`);
+    }
+  }
+  if (!catalog.models) {
+    let cached = null;
+    const disk = safeParseJson((() => { try { return fs.readFileSync(MODELS_CACHE_FILE, "utf8"); } catch { return null; } })());
+    if (isPlainObject(disk) && Array.isArray(disk.models) && disk.models.length) cached = disk.models;
+    if (!cached) cached = catalogFromCacheFile();
+    if (cached) {
+      catalog.models = normalizeCatalogModels(cached);
+      catalog.source = "cache";
+      catalog.fetchedAt = Date.now();
+    }
+  }
+  return catalog.models;
+}
+
+function catalogModelsSync() {
+  return catalog.models || normalizeCatalogModels(catalogFromCacheFile() || []);
+}
+
+function modelDisplayInfo(m) {
+  const efforts = (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [])
+    .map((x) => (typeof x === "string" ? x : x?.effort))
+    .filter((x) => typeof x === "string" && x);
+  const inputs = (Array.isArray(m.input_modalities) ? m.input_modalities : ["text", "image"])
+    .map((x) => String(x).toLowerCase())
+    .map((x) => (x === "image" ? "image" : x === "audio" ? "audio" : x === "pdf" ? "pdf" : "text"));
+  return {
+    slug: m.slug,
+    name: m.display_name || m.slug,
+    description: typeof m.description === "string" ? m.description : undefined,
+    context: Number(m.context_window) || 272000,
+    output: Math.min(128000, Number(m.context_window) || 272000),
+    efforts,
+    defaultEffort: typeof m.default_reasoning_level === "string" ? m.default_reasoning_level : (efforts[0] || null),
+    input: inputs.length ? [...new Set(inputs)] : ["text"],
+    visibility: m.visibility || "list",
+    priority: Number(m.priority) || 999,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Usage accounting
+// ---------------------------------------------------------------------------
+
+function loadUsage() {
+  if (usage.loaded) return;
+  usage.loaded = true;
+  const now = Date.now();
+  let text = "";
+  try { text = fs.readFileSync(USAGE_JSONL, "utf8"); } catch {}
+  const records = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const r = safeParseJson(line);
+    if (!isPlainObject(r) || !Number.isFinite(r.t)) continue;
+    if (now - r.t > USAGE_RETENTION_MS) continue;
+    records.push(r);
+  }
+  usage.records = records;
+  usage.lifetime = {};
+  for (const r of records) addToLifetime(usage.lifetime, r);
+}
+
+function emptyAgg() {
+  return { requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0 };
+}
+
+function addAgg(agg, r, sign = 1) {
+  agg.requests += sign;
+  agg.input += sign * (Number(r.input) || 0);
+  agg.output += sign * (Number(r.output) || 0);
+  agg.reasoning += sign * (Number(r.reasoning) || 0);
+  agg.cached += sign * (Number(r.cached) || 0);
+  agg.cacheWrite += sign * (Number(r.cacheWrite) || 0);
+  agg.total += sign * (Number(r.total) || 0);
+}
+
+function addToLifetime(map, r) {
+  const key = r.model || "unknown";
+  if (!map[key]) map[key] = emptyAgg();
+  addAgg(map[key], r, 1);
+}
+
+function normalizeUsage(raw) {
+  if (!isPlainObject(raw)) return { input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0 };
+  const input = Number(raw.input_tokens ?? raw.prompt_tokens) || 0;
+  const output = Number(raw.output_tokens ?? raw.completion_tokens) || 0;
+  const total = Number(raw.total_tokens) || input + output;
+  const inpDetails = raw.input_tokens_details || raw.prompt_tokens_details || {};
+  const outDetails = raw.output_tokens_details || raw.completion_tokens_details || {};
+  const cached = Number(inpDetails.cached_tokens) || 0;
+  const cacheWrite = Number(inpDetails.cache_write_tokens) || 0;
+  const reasoning = Number(outDetails.reasoning_tokens) || 0;
+  return { input, output, reasoning, cached, cacheWrite, total };
+}
+
+function recordUsage(rec) {
+  loadUsage();
+  const r = { t: Date.now(), ...rec };
+  usage.records.push(r);
+  addToLifetime(usage.lifetime, r);
+  try {
+    ensureDirFor(USAGE_JSONL);
+    fs.appendFileSync(USAGE_JSONL, JSON.stringify(r) + "\n");
+  } catch (e) { log(`usage append failed: ${e?.message || e}`); }
+  // prune
+  try {
+    const st = fs.statSync(USAGE_JSONL);
+    if (st.size > USAGE_MAX_BYTES) rewriteUsageFile();
+  } catch {}
+  if (!usage.writeTimer) {
+    usage.writeTimer = setTimeout(() => {
+      usage.writeTimer = null;
+      try {
+        atomicWriteFile(USAGE_JSON, JSON.stringify({ updated: Date.now(), lifetime: usage.lifetime, requests: usage.records.length }, null, 2) + "\n");
+      } catch {}
+    }, 2000);
+    usage.writeTimer.unref?.();
+  }
+}
+
+function rewriteUsageFile() {
+  const cutoff = Date.now() - USAGE_RETENTION_MS;
+  usage.records = usage.records.filter((r) => r.t >= cutoff);
+  try {
+    atomicWriteFile(USAGE_JSONL, usage.records.map((r) => JSON.stringify(r)).join("\n") + (usage.records.length ? "\n" : ""));
+  } catch {}
+}
+
+function usageReport() {
+  loadUsage();
+  const now = Date.now();
+  const windows = { "24h": 24 * 3600 * 1000, "7d": 7 * 24 * 3600 * 1000, "30d": 30 * 24 * 3600 * 1000, all: Infinity };
+  const out = { updated: now, windows: {}, lifetime: {}, refreshed: usage.refreshed };
+  for (const [name, span] of Object.entries(windows)) {
+    const since = span === Infinity ? 0 : now - span;
+    const agg = emptyAgg();
+    const perModel = {};
+    const perAccount = {};
+    for (const r of usage.records) {
+      if (r.t < since) continue;
+      addAgg(agg, r, 1);
+      const mk = r.model || "unknown";
+      if (!perModel[mk]) perModel[mk] = emptyAgg();
+      addAgg(perModel[mk], r, 1);
+      const ak = r.accountLabel || r.account || "unknown";
+      if (!perAccount[ak]) perAccount[ak] = emptyAgg();
+      addAgg(perAccount[ak], r, 1);
+    }
+    out.windows[name] = { ...agg, perModel, perAccount };
+  }
+  out.lifetime = usage.lifetime;
+  return out;
+}
+
+function statusReport() {
+  ensureAccountsFresh();
+  loadUsage();
+  const now = Date.now();
+  const today = usage.records.filter((r) => now - r.t < 24 * 3600 * 1000);
+  const todayAgg = emptyAgg();
+  for (const r of today) addAgg(todayAgg, r, 1);
+  const live = [];
+  for (const [sid, s] of sessions) {
+    if (now - s.last <= SESSION_LIVE_MS) live.push({ session: sid, ...s });
+  }
+  live.sort((a, b) => b.last - a.last);
+  return {
+    service: "codex-proxy",
+    version: VERSION,
+    active: runtime.active,
+    streams: runtime.streams.size,
+    retries: runtime.retries,
+    attempts: runtime.attempts,
+    model: runtime.model,
+    updated: runtime.updated,
+    upstream: UPSTREAM_BASE,
+    accounts: [...accounts.values()].map(accountSummary),
+    pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })),
+    sessions: live.slice(0, 50),
+    today: todayAgg,
+    refreshed: usage.refreshed,
+    catalog: { count: catalogModelsSync().length, source: catalog.source, fetchedAt: catalog.fetchedAt },
+    recentErrors: runtime.recentErrors.slice(0, 10),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Request normalisation: OpenAI Responses -> Codex dialect
+// ---------------------------------------------------------------------------
+
+const ALLOWED_OPTIONAL_INCLUDES = ["web_search_call.action.sources", "web_search_call.results", "output.encrypted_content"];
+
+function normalizeInclude(raw) {
+  const values = Array.isArray(raw) ? raw.filter((v) => typeof v === "string") : [];
+  const keep = values.filter((v) => ALLOWED_OPTIONAL_INCLUDES.includes(v));
+  return ["reasoning.encrypted_content", ...[...new Set(keep)].sort((a, b) => ALLOWED_OPTIONAL_INCLUDES.indexOf(a) - ALLOWED_OPTIONAL_INCLUDES.indexOf(b))];
+}
+
+function normalizeResponsesBody(input, { sessionID, model } = {}) {
+  if (!isPlainObject(input)) throw new Error("request body must be a JSON object");
+  const body = JSON.parse(JSON.stringify(input));
+  const requestedModel = (model || (typeof body.model === "string" ? body.model.replace(/^codex\//, "") : "")).trim();
+  if (!requestedModel) throw new Error("model is required");
+  body.model = requestedModel;
+
+  if (typeof body.input === "string") {
+    body.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: body.input }] }];
+  } else if (isPlainObject(body.input)) {
+    body.input = [body.input];
+  }
+  if (Array.isArray(body.input)) {
+    for (const item of body.input) {
+      if (!isPlainObject(item)) continue;
+      if (item.role === "system") item.role = "developer";
+      if (item.type === "function_call" && (item.arguments === "" || item.arguments == null)) item.arguments = "{}";
+    }
+  }
+
+  body.stream = true;
+  body.store = false;
+  if (body.parallel_tool_calls === undefined) body.parallel_tool_calls = true;
+  body.include = normalizeInclude(body.include);
+
+  if (body.max_output_tokens === undefined || body.max_output_tokens === null) {
+    const legacy = body.max_completion_tokens ?? body.max_tokens;
+    if (typeof legacy === "number") body.max_output_tokens = legacy;
+  }
+  if (typeof body.max_output_tokens === "number") {
+    if (body.max_output_tokens > 0 && body.max_output_tokens < 16) body.max_output_tokens = 16;
+  } else {
+    delete body.max_output_tokens;
+  }
+
+  for (const k of [
+    "max_completion_tokens", "max_tokens", "temperature", "top_p", "truncation",
+    "prompt_cache_options", "prompt_cache_retention", "user", "previous_response_id",
+    "stream_options", "safety_identifier", "generate",
+  ]) delete body[k];
+
+  if (typeof body.service_tier === "string") {
+    const v = body.service_tier.trim().toLowerCase();
+    if (["auto", "default", "flex", "priority", "fast"].includes(v)) body.service_tier = v;
+    else delete body.service_tier;
+  } else if (body.service_tier != null) {
+    delete body.service_tier;
+  }
+
+  if (typeof body.instructions !== "string") body.instructions = body.instructions == null ? "" : String(body.instructions);
+  if (!body.instructions.trim()) body.instructions = "";
+
+  if (typeof body.prompt_cache_key !== "string" || !body.prompt_cache_key.trim()) {
+    body.prompt_cache_key = stableUuid(`codex-proxy:session:${sessionID || "global"}`);
+  }
+  return body;
+}
+
+// ---------------------------------------------------------------------------
+// Chat Completions -> Responses translation (request, non-stream and stream)
+// ---------------------------------------------------------------------------
+
+function chatContentToResponses(content, role) {
+  const textType = role === "assistant" ? "output_text" : "input_text";
+  if (typeof content === "string") return [{ type: textType, text: content }];
+  if (!Array.isArray(content)) return content == null ? [] : [{ type: textType, text: String(content) }];
+  const parts = [];
+  for (const p of content) {
+    if (typeof p === "string") { parts.push({ type: textType, text: p }); continue; }
+    if (!isPlainObject(p)) continue;
+    const t = p.type;
+    if (t === "text" || t === "input_text" || t === "output_text") {
+      parts.push({ type: textType, text: String(p.text ?? "") });
+    } else if (t === "image_url" || t === "input_image") {
+      const url = typeof p.image_url === "string" ? p.image_url : (p.image_url?.url || p.url || "");
+      if (url && role === "user") parts.push({ type: "input_image", image_url: url });
+    } else if (t === "image") {
+      const url = p.image_url?.url || p.url || p.source?.url || "";
+      if (url && role === "user") parts.push({ type: "input_image", image_url: url });
+    }
+  }
+  return parts;
+}
+
+function chatToolsToResponses(tools) {
+  if (!Array.isArray(tools)) return tools;
+  return tools.map((t) => {
+    if (!isPlainObject(t)) return t;
+    if (t.type === "function" && isPlainObject(t.function)) {
+      const fn = t.function;
+      const out = { type: "function", name: fn.name, description: fn.description || "" };
+      out.parameters = isPlainObject(fn.parameters) ? fn.parameters : { type: "object", properties: {} };
+      if (fn.strict !== undefined) out.strict = fn.strict;
+      return out;
+    }
+    return t;
+  });
+}
+
+function chatToolChoiceToResponses(tc) {
+  if (typeof tc === "string") return tc === "required" ? "required" : tc;
+  if (isPlainObject(tc)) {
+    if (tc.type === "function" && tc.function && typeof tc.function.name === "string") {
+      return { type: "function", name: tc.function.name };
+    }
+    if (tc.type === "function" && typeof tc.name === "string") return { type: "function", name: tc.name };
+  }
+  return tc;
+}
+
+function chatToResponses(input, sessionID) {
+  if (!isPlainObject(input)) throw new Error("request body must be a JSON object");
+  const model = (typeof input.model === "string" ? input.model : "").replace(/^codex\//, "").trim();
+  if (!model) throw new Error("model is required");
+  const instructions = [];
+  const responseInput = [];
+  const messages = Array.isArray(input.messages) ? input.messages : [];
+  for (const msg of messages) {
+    if (!isPlainObject(msg)) continue;
+    const role = String(msg.role || "user");
+    if (role === "system" || role === "developer") {
+      const txt = typeof msg.content === "string" ? msg.content : chatContentToResponses(msg.content, "user").map((p) => p.text || "").join("\n");
+      if (txt) instructions.push(txt);
+      continue;
+    }
+    if (role === "user") {
+      const parts = chatContentToResponses(msg.content, "user");
+      if (parts.length) responseInput.push({ type: "message", role: "user", content: parts });
+      continue;
+    }
+    if (role === "assistant") {
+      const parts = chatContentToResponses(msg.content, "assistant").filter((p) => p.text != null);
+      if (parts.length) responseInput.push({ type: "message", role: "assistant", content: parts });
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          if (!isPlainObject(tc) || !tc.function) continue;
+          let args = tc.function.arguments;
+          if (typeof args !== "string") args = JSON.stringify(args ?? {});
+          if (!args.trim()) args = "{}";
+          responseInput.push({ type: "function_call", call_id: tc.id || `call_${sha1hex(JSON.stringify(tc)).slice(0, 12)}`, name: tc.function.name, arguments: args });
+        }
+      }
+      continue;
+    }
+    if (role === "tool") {
+      const output = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
+      responseInput.push({ type: "function_call_output", call_id: msg.tool_call_id || msg.tool_call?.id || "", output });
+      continue;
+    }
+  }
+  const body = {
+    model,
+    instructions: instructions.join("\n\n"),
+    input: responseInput,
+    stream: input.stream === true,
+    tools: chatToolsToResponses(input.tools) || [],
+  };
+  if (input.tool_choice !== undefined) body.tool_choice = chatToolChoiceToResponses(input.tool_choice);
+  if (input.parallel_tool_calls !== undefined) body.parallel_tool_calls = input.parallel_tool_calls !== false;
+  if (input.max_completion_tokens !== undefined) body.max_completion_tokens = input.max_completion_tokens;
+  else if (input.max_tokens !== undefined) body.max_tokens = input.max_tokens;
+  if (typeof input.reasoning_effort === "string" && input.reasoning_effort && input.reasoning_effort !== "none") {
+    body.reasoning = { effort: input.reasoning_effort, summary: "auto" };
+  } else if (isPlainObject(input.reasoning)) {
+    body.reasoning = input.reasoning;
+  }
+  if (typeof input.service_tier === "string") body.service_tier = input.service_tier;
+  if (isPlainObject(input.text)) body.text = input.text;
+  if (isPlainObject(input.response_format)) {
+    const rf = input.response_format;
+    if (rf.type === "json_schema" && isPlainObject(rf.json_schema)) {
+      body.text = { ...(isPlainObject(body.text) ? body.text : {}), format: { type: "json_schema", name: rf.json_schema.name || "response", schema: rf.json_schema.schema, strict: rf.json_schema.strict } };
+    } else if (rf.type === "json_object") {
+      body.text = { ...(isPlainObject(body.text) ? body.text : {}), format: { type: "json_object" } };
+    }
+  }
+  const out = normalizeResponsesBody(body, { sessionID, model });
+  if (input.stream === true) out.stream = true;
+  return out;
+}
+
+function chatUsageFromResponses(raw) {
+  const u = normalizeUsage(raw);
+  return {
+    prompt_tokens: u.input,
+    completion_tokens: u.output,
+    total_tokens: u.total,
+    prompt_tokens_details: { cached_tokens: u.cached },
+    completion_tokens_details: { reasoning_tokens: u.reasoning },
+  };
+}
+
+function responseOutputText(resp) {
+  let text = "";
+  for (const item of Array.isArray(resp?.output) ? resp.output : []) {
+    if (item?.type !== "message") continue;
+    for (const part of Array.isArray(item.content) ? item.content : []) {
+      if (part?.type === "output_text" && typeof part.text === "string") text += part.text;
+      else if (typeof part?.text === "string" && part.type !== "refusal") text += part.text;
+    }
+  }
+  return text;
+}
+
+function responseReasoningText(resp) {
+  let text = "";
+  for (const item of Array.isArray(resp?.output) ? resp.output : []) {
+    if (item?.type !== "reasoning") continue;
+    if (Array.isArray(item.summary)) {
+      for (const s of item.summary) if (typeof s?.text === "string") text += (text ? "\n\n" : "") + s.text;
+    }
+  }
+  return text;
+}
+
+function responseToolCalls(resp) {
+  const calls = [];
+  for (const item of Array.isArray(resp?.output) ? resp.output : []) {
+    if (item?.type === "function_call") {
+      calls.push({ id: item.call_id || item.id || `call_${calls.length}`, type: "function", function: { name: item.name || "", arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}) } });
+    }
+  }
+  return calls;
+}
+
+function chatCompletionFromResponse(resp, requestedModel) {
+  const text = responseOutputText(resp);
+  const reasoning = responseReasoningText(resp);
+  const toolCalls = responseToolCalls(resp);
+  const finish = resp?.status === "incomplete" ? "length" : toolCalls.length ? "tool_calls" : "stop";
+  const message = { role: "assistant", content: text || null };
+  if (reasoning) message.reasoning_content = reasoning;
+  if (toolCalls.length) message.tool_calls = toolCalls;
+  return {
+    id: resp?.id || `resp_${Date.now()}`,
+    object: "chat.completion",
+    created: resp?.created_at || Math.floor(Date.now() / 1000),
+    model: requestedModel || resp?.model || "codex",
+    choices: [{ index: 0, message, finish_reason: finish }],
+    usage: chatUsageFromResponses(resp?.usage),
+  };
+}
+
+function createChatStreamSink(res, requestedModel) {
+  let started = false;
+  let id = `chatcmpl_${Date.now()}`;
+  let created = Math.floor(Date.now() / 1000);
+  let model = requestedModel || "codex";
+  let toolIndexByItem = new Map();
+  let toolArgsSent = new Map();
+  let nextToolIndex = 0;
+  let finishSent = false;
+  let ended = false;
+  const write = (obj) => { if (!ended) try { res.write(`data: ${typeof obj === "string" ? obj : JSON.stringify(obj)}\n\n`); } catch {} };
+  const chunk = (delta, finishReason = null, extra = null) => {
+    const c = { id, object: "chat.completion.chunk", created, model, choices: [{ index: 0, delta, finish_reason: finishReason }] };
+    if (extra) Object.assign(c, extra);
+    write(c);
+  };
+  const ensureStarted = (resp) => {
+    if (resp && typeof resp.id === "string") id = resp.id;
+    if (resp && Number.isFinite(resp.created_at)) created = resp.created_at;
+    if (resp && typeof resp.model === "string" && resp.model) model = resp.model;
+    if (started) return;
+    started = true;
+    chunk({ role: "assistant", content: "" });
+  };
+  return {
+    onEvent(j) {
+      if (!j || typeof j !== "object") return;
+      if (j.type === "response.created" || j.type === "response.in_progress") {
+        ensureStarted(j.response);
+        return;
+      }
+      ensureStarted(j.response);
+      if (j.type === "response.output_text.delta" && typeof j.delta === "string") {
+        chunk({ content: j.delta });
+        return;
+      }
+      if ((j.type === "response.reasoning_summary_text.delta" || j.type === "response.reasoning_text.delta" || j.type === "response.reasoning_summary.delta") && typeof j.delta === "string") {
+        chunk({ reasoning_content: j.delta });
+        return;
+      }
+      if (j.type === "response.output_item.added" && j.item?.type === "function_call") {
+        const item = j.item;
+        const idx = nextToolIndex++;
+        toolIndexByItem.set(item.id || `${idx}`, idx);
+        chunk({ tool_calls: [{ index: idx, id: item.call_id || item.id || `call_${idx}`, type: "function", function: { name: item.name || "", arguments: "" } }] });
+        toolArgsSent.set(item.id || `${idx}`, "");
+        return;
+      }
+      if (j.type === "response.output_item.done" && j.item?.type === "function_call") {
+        const item = j.item;
+        const key = item.id || item.call_id;
+        let idx = toolIndexByItem.get(key);
+        if (idx === undefined) {
+          idx = nextToolIndex++;
+          toolIndexByItem.set(key, idx);
+          chunk({ tool_calls: [{ index: idx, id: item.call_id || item.id || `call_${idx}`, type: "function", function: { name: item.name || "", arguments: "" } }] });
+          toolArgsSent.set(key, "");
+        }
+        const sent = toolArgsSent.get(key) || "";
+        const full = typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {});
+        if (full && full.length > sent.length && full.startsWith(sent)) {
+          chunk({ tool_calls: [{ index: idx, function: { arguments: full.slice(sent.length) } }] });
+          toolArgsSent.set(key, full);
+        }
+        return;
+      }
+      if (j.type === "response.function_call_arguments.delta" && typeof j.delta === "string") {
+        let idx = toolIndexByItem.get(j.item_id);
+        if (idx === undefined) {
+          idx = nextToolIndex++;
+          toolIndexByItem.set(j.item_id, idx);
+          toolArgsSent.set(j.item_id, "");
+        }
+        toolArgsSent.set(j.item_id, (toolArgsSent.get(j.item_id) || "") + j.delta);
+        chunk({ tool_calls: [{ index: idx, function: { arguments: j.delta } }] });
+        return;
+      }
+      if (j.type === "response.completed" || j.type === "response.incomplete") {
+        const resp = j.response || {};
+        const hasTools = responseToolCalls(resp).length > 0;
+        const finish = resp.status === "incomplete" ? "length" : hasTools ? "tool_calls" : "stop";
+        if (!finishSent) {
+          finishSent = true;
+          chunk({}, finish, { usage: chatUsageFromResponses(resp.usage) });
+        }
+        if (!ended) { write("[DONE]"); ended = true; }
+        return;
+      }
+    },
+    onError(message, code) {
+      if (!ended) {
+        write({ error: { message: String(message || "upstream error"), type: "upstream_error", code: code || null } });
+        write("[DONE]");
+        ended = true;
+      }
+    },
+    onDone() {
+      if (!finishSent && !ended) {
+        finishSent = true;
+        chunk({}, "stop");
+      }
+      if (!ended) { write("[DONE]"); ended = true; }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// SSE parsing + upstream attempt
+// ---------------------------------------------------------------------------
+
+function createSseParser(handlers) {
+  let pending = "";
+  let rawLines = [];
+  let dataLines = [];
+  let eventName = "";
+  const dispatch = () => {
+    if (dataLines.length) {
+      const dataRaw = dataLines.join("\n");
+      const raw = `${rawLines.join("\n")}\n`;
+      let json = null;
+      try { json = JSON.parse(dataRaw); } catch {}
+      handlers.onEvent({ raw, json, dataRaw, event: eventName || null });
+    }
+    rawLines = [];
+    dataLines = [];
+    eventName = "";
+  };
+  const processLine = (line) => {
+    rawLines.push(line);
+    if (line === "") { dispatch(); return; }
+    if (line.startsWith(":")) return;
+    if (line.startsWith("event:")) { eventName = line.slice(6).trim(); return; }
+    if (line.startsWith("data:")) { dataLines.push(line.slice(5).replace(/^ /, "")); return; }
+  };
+  return {
+    push(text) {
+      pending += text;
+      let idx;
+      while ((idx = pending.indexOf("\n")) >= 0) {
+        let line = pending.slice(0, idx);
+        pending = pending.slice(idx + 1);
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        processLine(line);
+      }
+    },
+    end() {
+      if (pending) {
+        let line = pending;
+        pending = "";
+        if (line.endsWith("\r")) line = line.slice(0, -1);
+        processLine(line);
+      }
+      dispatch();
+    },
+  };
+}
+
+const OUTPUT_TRIGGER_TYPES = new Set([
+  "response.output_item.added",
+  "response.output_text.delta",
+  "response.output_text.done",
+  "response.reasoning_summary_text.delta",
+  "response.reasoning_text.delta",
+  "response.reasoning_summary_part.added",
+  "response.function_call_arguments.delta",
+  "response.output_item.done",
+  "response.completed",
+  "response.incomplete",
+]);
+
+function extractInBandError(j) {
+  let code = null, message = null, resetsAt = null;
+  if (j.type === "error") {
+    code = j.code || j.error?.code || null;
+    message = j.message || j.error?.message || j.error || "upstream error";
+    resetsAt = j.resets_at ?? j.error?.resets_at ?? null;
+  } else if (j.type === "response.failed") {
+    const err = j.response?.error || {};
+    code = err.code || null;
+    message = err.message || j.response?.incomplete_details?.reason || "response failed";
+    resetsAt = err.resets_at ?? null;
+  }
+  const text = `${code || ""} ${message || ""}`.toLowerCase();
+  const terminalRe = /(context.?length|context_window|invalid.?request|model.?not.?found|not supported|invalid.?argument|unsupported|content.?policy|safety|bad.?request|insufficient_quota|unauthorized|authentication|invalid.?api.?key|previous_response)/;
+  const retryRe = /(rate.?limit|usage.?limit|too many requests|quota|overloaded|server.?error|internal|temporar|try again|unavailable|timeout|capacity|stream|connection|closed|eof)/;
+  let retryable = retryRe.test(text) && !terminalRe.test(text);
+  if (code && /^(usage_limit_reached|rate_limit_exceeded|rate_limit|server_error|overloaded_error|slow_down)$/i.test(code)) retryable = true;
+  const rateLimited = /(rate.?limit|usage.?limit|too many requests|try again)/.test(text) || (code && /rate.?limit|usage.?limit/i.test(code)) || false;
+  return { code, message, retryable, rateLimited, resetsAt };
+}
+
+function classifyHttpFailure(status, text, headers) {
+  const j = safeParseJson(text);
+  const err = j?.error && !Array.isArray(j.error) ? j.error : (Array.isArray(j?.detail) ? null : j?.detail);
+  const code = (isPlainObject(err) && (err.code || err.type)) || j?.code || (isPlainObject(j?.detail) ? j.detail.code : null) || null;
+  let message = (isPlainObject(err) && err.message) || (typeof j?.detail === "string" ? j.detail : null) || (isPlainObject(j?.error) && j.error.message) || (j ? JSON.stringify(j).slice(0, 800) : text.slice(0, 800)) || `upstream HTTP ${status}`;
+  if (status === 401) return { ok: false, status, unauthorized: true, retryable: true, code: code || "unauthorized", message, bodyText: text, type: "authentication_error" };
+  if (status === 429) {
+    // cooldown: resets_at / resets_in_seconds in body, or Retry-After header, else 5 minutes
+    let cooldownUntil = 0;
+    const resetsAt = (isPlainObject(err) && (err.resets_at ?? err.resetsAt)) ?? j?.resets_at ?? j?.resetsAt ?? null;
+    const resetsIn = (isPlainObject(err) && (err.resets_in_seconds ?? err.resetsInSeconds)) ?? j?.resets_in_seconds ?? null;
+    if (Number.isFinite(Number(resetsAt)) && Number(resetsAt) > 0) {
+      const v = Number(resetsAt);
+      cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
+    } else if (Number.isFinite(Number(resetsIn)) && Number(resetsIn) > 0) {
+      cooldownUntil = Date.now() + Number(resetsIn) * 1000;
+    }
+    const ra = headers?.["retry-after"];
+    if (!cooldownUntil && ra != null) {
+      const v = Array.isArray(ra) ? ra[0] : ra;
+      if (Number.isFinite(Number(v))) cooldownUntil = Date.now() + Number(v) * 1000;
+      else { const t = Date.parse(v); if (Number.isFinite(t)) cooldownUntil = t; }
+    }
+    if (!cooldownUntil || cooldownUntil < Date.now() + 1000) cooldownUntil = Date.now() + 5 * 60 * 1000;
+    // cap far-future resets to 24h
+    cooldownUntil = Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
+    return { ok: false, status, rateLimited: true, retryable: true, code: code || "rate_limit_exceeded", message, bodyText: text, cooldownUntil, type: "rate_limit_error" };
+  }
+  if (status >= 500) return { ok: false, status, retryable: true, code: code || `http_${status}`, message, bodyText: text, type: "server_error" };
+  return { ok: false, status, terminal: true, retryable: false, code: code || `http_${status}`, message, bodyText: text, type: "invalid_request_error" };
+}
+
+function upstreamHeadersFor(acc, token, sessionID, model, serviceTier) {
+  const h = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    Authorization: `Bearer ${token}`,
+    Originator: ORIGINATOR,
+    "User-Agent": USER_AGENT_DEFAULT,
+    Version: CLIENT_VERSION,
+    Connection: "Keep-Alive",
+    "Accept-Encoding": "identity",
+    session_id: stableUuid(`codex-proxy:session:${sessionID}`),
+  };
+  if (acc.accountId) h["ChatGPT-Account-ID"] = acc.accountId;
+  const cacheKey = stableUuid(`codex-proxy:session:${sessionID}`);
+  h["X-Codex-Routing-Hint"] = `model=${model}${serviceTier ? `;tier=${serviceTier}` : ""}`;
+  h["Session-Id"] = cacheKey;
+  return h;
+}
+
+function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStream, chatKind, streamState, reqId, registerAbort }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let upstreamReq = null;
+    let upstreamRes = null;
+    let headerTimer = null;
+    let idleTimer = null;
+    let committed = false;
+    let decoder = null;
+    let buffer = [];
+    let lastSequence = 0;
+    let usageData = null;
+    let lastEvent = null;
+    const startedAt = Date.now();
+    let ttftMs = null;
+    let finishedClient = false;
+
+    const cleanup = () => {
+      clearTimeout(headerTimer);
+      clearTimeout(idleTimer);
+      try { upstreamReq?.destroy(); } catch {}
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const emitCommitted = (ev) => {
+      if (!wantsStream) return;
+      if (chatKind) { streamState.chatSink.onEvent(ev.json); return; }
+      if (!res.writableEnded) try { res.write(ev.raw); } catch {}
+    };
+    const commit = () => {
+      if (committed) return;
+      committed = true;
+      if (streamState) {
+        streamState.committed = true;
+        if (streamState.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; }
+      }
+      if (wantsStream) {
+        for (const ev of buffer) emitCommitted(ev);
+      }
+      buffer = [];
+    };
+    const deliverPostCommitError = (code, message) => {
+      if (wantsStream) {
+        if (chatKind) {
+          streamState.chatSink.onError(message, code);
+          streamState.chatSink.onDone();
+          try { res.end(); } catch {}
+        } else {
+          const payload = { type: "error", code: code || "proxy_stream_interrupted", message: String(message || "upstream stream interrupted"), param: null, sequence_number: ++lastSequence };
+          try { res.write(`event: error\ndata: ${JSON.stringify(payload)}\n\n`); } catch {}
+          try { res.end(); } catch {}
+        }
+      } else if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+        try { res.end(JSON.stringify(openaiError(message || "upstream stream interrupted", "upstream_error", code))); } catch {}
+      }
+    };
+
+    const url = new URL(`${UPSTREAM_BASE}/responses`);
+    const isHttps = url.protocol === "https:";
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+    const headers = upstreamHeadersFor(acc, token, sessionID, model, body.service_tier);
+    const bodyStr = JSON.stringify(body);
+    headers["Content-Length"] = Buffer.byteLength(bodyStr);
+
+    try {
+      upstreamReq = reqFn({
+        protocol: url.protocol,
+        hostname: url.hostname,
+        port: url.port ? Number(url.port) : (isHttps ? 443 : 80),
+        path: url.pathname + url.search,
+        method: "POST",
+        headers,
+        agent: false,
+      }, (upRes) => {
+        upstreamRes = upRes;
+        clearTimeout(headerTimer);
+        const status = upRes.statusCode || 0;
+        captureQuota(acc, upRes.headers);
+        const resetIdle = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => { try { upRes.destroy(new Error("upstream idle timeout")); } catch {} }, UPSTREAM_IDLE_MS); idleTimer.unref?.(); };
+        resetIdle();
+        if (status < 200 || status >= 300) {
+          const chunks = [];
+          let len = 0;
+          upRes.on("data", (c) => { if (len < 4 * 1024 * 1024) { chunks.push(c); len += c.length; } });
+          upRes.on("end", () => {
+            clearTimeout(idleTimer);
+            const text = Buffer.concat(chunks).toString("utf8");
+            const f = classifyHttpFailure(status, text, upRes.headers);
+            f.accountId = acc.id;
+            finish(f);
+          });
+          upRes.on("error", (e) => finish({ ok: false, retryable: true, status: 502, code: "upstream_response_error", message: e?.message || "upstream response error", type: "upstream_error", accountId: acc.id }));
+          return;
+        }
+        const ct = String(upRes.headers["content-type"] || "");
+        if (!/text\/event-stream/i.test(ct) && /json/i.test(ct)) {
+          // 200 with a JSON body: possibly a non-SSE error payload or a complete response.
+          const chunks = [];
+          upRes.on("data", (c) => chunks.push(c));
+          upRes.on("end", () => {
+            const text = Buffer.concat(chunks).toString("utf8");
+            const j = safeParseJson(text);
+            if (j && j.object === "response" && Array.isArray(j.output)) {
+              // Complete response object
+              const usageN = normalizeUsage(j.usage);
+              if (wantsStream) {
+                if (!committed) commit();
+                const created = { type: "response.completed", response: j };
+                emitCommitted({ raw: `data: ${JSON.stringify(created)}\n\n`, json: created });
+              }
+              finish({ ok: true, response: j, usage: usageN, model: j.model || model, ttftMs, ms: Date.now() - startedAt, attemptsEvents: 0, lastSequence });
+            } else {
+              const errObj = j?.error || j || {};
+              const code = errObj.code || errObj.type || "invalid_response_body";
+              const message = errObj.message || text.slice(0, 500) || "upstream returned JSON instead of SSE";
+              const retryable = /rate.?limit|usage.?limit|overload|temporar|try again|server.?error/i.test(`${code} ${message}`);
+              if (retryable) finish({ ok: false, retryable: true, status: 502, code, message, type: "upstream_error", accountId: acc.id });
+              else finish({ ok: false, terminal: true, retryable: false, status: 502, code, message, type: "upstream_error", accountId: acc.id });
+            }
+          });
+          upRes.on("error", (e) => finish({ ok: false, retryable: true, status: 502, code: "upstream_response_error", message: e?.message || "upstream response error", type: "upstream_error", accountId: acc.id }));
+          return;
+        }
+
+        decoder = new TextDecoder();
+        const parser = createSseParser({
+          onEvent(ev) {
+            lastEvent = ev;
+            const j = ev.json;
+            if (!j || typeof j !== "object" || typeof j.type !== "string") {
+              if (committed) { log(`dropped invalid SSE event (${reqId}): ${String(ev.dataRaw || "").slice(0, 160)}`); return; }
+              finish({ ok: false, retryable: true, status: 502, code: "invalid_stream_event", message: "upstream sent an invalid SSE payload", type: "upstream_error", accountId: acc.id });
+              return;
+            }
+            if (Number.isFinite(j.sequence_number)) lastSequence = Math.max(lastSequence, j.sequence_number);
+            if (j.type === "error" || j.type === "response.failed") {
+              const info = extractInBandError(j);
+              // Capture quota resets from error body if present.
+              let cooldownUntil = 0;
+              if (info.resetsAt != null && Number.isFinite(Number(info.resetsAt))) {
+                const v = Number(info.resetsAt);
+                cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
+                cooldownUntil = Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
+              }
+              if (!committed) {
+                if (info.retryable) {
+                  finish({ ok: false, retryable: true, rateLimited: info.rateLimited, status: info.rateLimited ? 429 : 502, code: info.code || "upstream_error", message: info.message || "upstream error", type: info.rateLimited ? "rate_limit_error" : "upstream_error", cooldownUntil, accountId: acc.id });
+                  return;
+                }
+                // terminal in-band error: surface it as-is to the client
+                if (wantsStream) {
+                  if (chatKind) { streamState.chatSink.onError(info.message, info.code); streamState.chatSink.onDone(); try { res.end(); } catch {} }
+                  else { if (streamState?.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; } try { res.write(ev.raw); res.end(); } catch {} }
+                } else if (!res.headersSent) {
+                  res.writeHead(400, { "content-type": "application/json; charset=utf-8" });
+                  try { res.end(JSON.stringify(openaiError(info.message || "upstream error", "invalid_request_error", info.code))); } catch {}
+                }
+                finishedClient = true;
+                finish({ ok: false, terminal: true, delivered: true, status: 400, code: info.code, message: info.message, accountId: acc.id });
+                return;
+              }
+              // post-commit error: forward it as-is (responses) / as chat error
+              if (wantsStream) {
+                if (chatKind) { streamState.chatSink.onError(info.message, info.code); streamState.chatSink.onDone(); try { res.end(); } catch {} }
+                else { try { res.write(ev.raw); res.end(); } catch {} }
+                finishedClient = true;
+              }
+              finish({ ok: false, committed: true, delivered: true, status: info.rateLimited ? 429 : 502, code: info.code || "upstream_error", message: info.message, rateLimited: info.rateLimited, cooldownUntil, accountId: acc.id });
+              return;
+            }
+            if (j.type === "response.completed" || j.type === "response.incomplete") {
+              const resp = j.response || {};
+              usageData = normalizeUsage(resp.usage);
+              lastEvent = ev;
+              if (wantsStream) {
+                if (!committed) commit();
+                emitCommitted(ev);
+                if (chatKind) streamState.chatSink.onDone();
+                try { res.end(); } catch {}
+                finishedClient = true;
+              }
+              finish({ ok: true, terminalEvent: j, response: resp, usage: usageData, model: resp.model || model, ttftMs, ms: Date.now() - startedAt, lastSequence, accountId: acc.id, lastSeq: lastSequence });
+              return;
+            }
+            // ordinary event
+            if (!OUTPUT_TRIGGER_TYPES.has(j.type)) {
+              if (wantsStream) {
+                if (!committed) buffer.push(ev);
+                else emitCommitted(ev);
+              }
+              return;
+            }
+            // For a non-stream client nothing is visible until the terminal response is
+            // built, so "committed" stays false and any failure can still be retried.
+            if (ttftMs == null) ttftMs = Date.now() - startedAt;
+            if (!committed && wantsStream) commit();
+            if (wantsStream) emitCommitted(ev);
+          },
+          onInvalid() {},
+        });
+
+        upRes.on("data", (chunk) => {
+          resetIdle();
+          try { parser.push(decoder.decode(chunk, { stream: true })); } catch (e) { if (!committed) finish({ ok: false, retryable: true, status: 502, code: "stream_decode_error", message: String(e?.message || e), type: "upstream_error", accountId: acc.id }); }
+        });
+        upRes.on("end", () => {
+          clearTimeout(idleTimer);
+          if (settled) return;
+          try { parser.push(decoder.decode()); parser.end(); } catch {}
+          if (settled) return;
+          if (!committed) {
+            finish({ ok: false, retryable: true, status: 502, code: "stream_closed_early", message: "upstream stream closed before any output", type: "upstream_error", accountId: acc.id });
+          } else {
+            if (wantsStream && !finishedClient) { deliverPostCommitError("proxy_stream_closed_early", "upstream stream closed before response.completed"); finishedClient = true; }
+            finish({ ok: false, committed: true, delivered: true, status: 502, code: "stream_closed_early", message: "upstream stream closed early", type: "upstream_error", accountId: acc.id });
+          }
+        });
+        upRes.on("error", (e) => {
+          clearTimeout(idleTimer);
+          if (settled) return;
+          if (!committed) finish({ ok: false, retryable: true, status: 502, code: "upstream_stream_error", message: e?.message || "upstream stream error", type: "upstream_error", accountId: acc.id });
+          else {
+            if (wantsStream && !finishedClient) { deliverPostCommitError("proxy_stream_interrupted", e?.message || "upstream stream interrupted"); finishedClient = true; }
+            finish({ ok: false, committed: true, delivered: true, status: 502, code: "upstream_stream_error", message: e?.message || "upstream stream error", type: "upstream_error", accountId: acc.id });
+          }
+        });
+      });
+    } catch (e) {
+      finish({ ok: false, retryable: true, status: 502, code: "upstream_request_error", message: e?.message || String(e), type: "upstream_error", accountId: acc.id });
+      return;
+    }
+
+    upstreamReq.on("error", (e) => {
+      if (settled) return;
+      if (!committed) finish({ ok: false, retryable: true, status: 502, code: "upstream_request_error", message: e?.message || String(e), type: "upstream_error", accountId: acc.id });
+      else {
+        if (wantsStream && !finishedClient) { deliverPostCommitError("proxy_stream_interrupted", e?.message || "upstream request error"); finishedClient = true; }
+        finish({ ok: false, committed: true, delivered: true, status: 502, code: "upstream_request_error", message: e?.message || String(e), type: "upstream_error", accountId: acc.id });
+      }
+    });
+    headerTimer = setTimeout(() => {
+      if (!settled) finish({ ok: false, retryable: true, status: 504, code: "upstream_header_timeout", message: "upstream did not send response headers in time", type: "upstream_error", accountId: acc.id });
+    }, HEADER_TIMEOUT_MS);
+    headerTimer.unref?.();
+    if (typeof registerAbort === "function") {
+      registerAbort(() => {
+        if (settled) return;
+        try { upstreamRes?.destroy(); } catch {}
+        try { upstreamReq?.destroy(); } catch {}
+      });
+    }
+    try { upstreamReq.end(bodyStr); } catch (e) { finish({ ok: false, retryable: true, status: 502, code: "upstream_request_error", message: e?.message || String(e), type: "upstream_error", accountId: acc.id }); }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP handlers
+// ---------------------------------------------------------------------------
+
+function readBody(req, limit = 64 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let len = 0;
+    req.on("data", (c) => {
+      len += c.length;
+      if (len > limit) { reject(new Error("request body too large")); try { req.destroy(); } catch {} return; }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, obj) {
+  if (res.writableEnded) return;
+  try {
+    if (!res.headersSent) res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(obj));
+  } catch {}
+}
+
+function getSessionID(req, body) {
+  const h = req.headers || {};
+  let sid = h["x-opencode-session-id"] || h["x-opencode-session"] || h["x-session-id"] || h["x-session"] || h["session_id"] || h["session-id"];
+  if (Array.isArray(sid)) sid = sid[0];
+  if (!sid && isPlainObject(body)) {
+    sid = body.session_id || body.sessionID || body.metadata?.session_id || body.metadata?.sessionID || null;
+    if (!sid && typeof body.prompt_cache_key === "string" && /^(ses_|[0-9a-f-]{36})/.test(body.prompt_cache_key)) sid = body.prompt_cache_key;
+  }
+  sid = String(sid || "").trim();
+  return sid ? sid.slice(0, 200) : "global";
+}
+
+function routeUrl(req) {
+  try { return new URL(req.url || "/", "http://127.0.0.1"); } catch { return null; }
+}
+
+async function handleResponses(req, res, rawBody, kind) {
+  const isChat = kind === "chat";
+  let input;
+  try { input = JSON.parse(rawBody || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error", "invalid_json")); }
+  if (!isPlainObject(input)) return sendJson(res, 400, jsonError("request body must be a JSON object", "invalid_request_error"));
+  const sessionID = getSessionID(req, input);
+  const wantsStream = input.stream === true;
+  let body;
+  try {
+    body = isChat ? chatToResponses(input, sessionID) : normalizeResponsesBody(input, { sessionID });
+  } catch (e) {
+    return sendJson(res, 400, jsonError(e?.message || String(e), "invalid_request_error"));
+  }
+  const model = body.model;
+  const reqId = ++runtime.reqSeq;
+  ensureAccountsFresh();
+  if (!accounts.size) {
+    const msg = `No Codex (ChatGPT) login found. Log in with Codex (creates ${path.join(CODEX_HOME, "auth.json")}) or set CODEX_PROXY_AUTH_FILES.`;
+    return sendJson(res, 401, jsonError(msg, "authentication_error", "no_codex_account"));
+  }
+
+  runtime.active++;
+  runtime.model = model;
+  runtime.updated = Date.now();
+  const streamKey = `${reqId}:${Date.now()}`;
+  runtime.streams.set(streamKey, { reqId, sessionID, model, startedAt: Date.now() });
+  let streamState = null;
+  let clientClosed = false;
+  let clientFinished = false;
+
+  if (wantsStream) {
+    try {
+      res.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      res.flushHeaders?.();
+    } catch {}
+    streamState = {
+      committed: false,
+      keepalive: null,
+      chatSink: isChat ? createChatStreamSink(res, model) : null,
+    };
+    streamState.keepalive = setInterval(() => {
+      if (!streamState.committed && !res.writableEnded) {
+        try { res.write(": keepalive\n\n"); } catch {}
+      }
+    }, KEEPALIVE_MS);
+    streamState.keepalive.unref?.();
+  }
+  let activeAbort = null;
+  const onClose = () => {
+    if (!res.writableEnded) {
+      clientClosed = true;
+      try { activeAbort?.(); } catch {}
+    }
+  };
+  res.on("close", onClose);
+
+  const tried = new Set();
+  const deadline = Date.now() + RETRY_BUDGET_MS;
+  let attempt = 0;
+  let lastFailure = null;
+  let success = null;
+
+  try {
+    while (!clientClosed && !res.writableEnded && attempt < MAX_ATTEMPTS && Date.now() < deadline) {
+      const acc = selectAccount(sessionID, tried);
+      if (!acc) {
+        const retryableLeft = hasRetryableAccount();
+        if (retryableLeft && lastFailure && lastFailure.retryable && !lastFailure.terminal && tried.size > 0) {
+          tried.clear();
+          const delay = backoffDelay(attempt);
+          if (Date.now() + delay >= deadline) break;
+          await sleep(delay, () => clientClosed || res.writableEnded);
+          continue;
+        }
+        break;
+      }
+      attempt++;
+      runtime.attempts++;
+      if (attempt > 1) runtime.retries++;
+
+      const forceRefresh = !!acc._forceRefreshOnce;
+      acc._forceRefreshOnce = false;
+      let token;
+      try {
+        token = await getFreshToken(acc, { force: forceRefresh });
+      } catch (e) {
+        lastFailure = { ok: false, status: 401, code: e?.code || "refresh_failed", message: e?.message || String(e), type: "authentication_error", needsLogin: e?.fatal === true, retryable: !e?.fatal };
+        if (e?.fatal) acc.needsLogin = true;
+        else tried.add(acc.id);
+        pushRecentError({ kind: "refresh", account: acc.label, code: lastFailure.code, status: lastFailure.status, detail: lastFailure.message.slice(0, 200) });
+        log(`req ${reqId} attempt ${attempt}: refresh failed for ${acc.label}: ${lastFailure.message}`);
+        if (!e?.fatal) await sleep(backoffDelay(attempt), () => clientClosed || res.writableEnded);
+        if (lastFailure.needsLogin) tried.add(acc.id);
+        continue;
+      }
+      if (clientClosed) break;
+
+      log(`req ${reqId} attempt ${attempt}: model=${model} account=${acc.label} stream=${wantsStream}${isChat ? " chat" : ""}`);
+      activeAbort = null;
+      const result = await runUpstreamAttempt({
+        res, acc, token, body, sessionID, model, wantsStream, chatKind: isChat, streamState, reqId,
+        registerAbort: (fn) => { activeAbort = fn; },
+      });
+      activeAbort = null;
+      if (result.ok) {
+        success = result;
+        const u = result.usage || normalizeUsage(null);
+        recordUsage({
+          reqId, session: sessionID, model, requestedModel: input.model || model,
+          account: acc.id, accountLabel: acc.label,
+          input: u.input, output: u.output, reasoning: u.reasoning, cached: u.cached, cacheWrite: u.cacheWrite, total: u.total,
+          ms: result.ms, ttftMs: result.ttftMs, attempts: attempt, stream: wantsStream, kind: isChat ? "chat" : "responses",
+        });
+        acc.lastUsedAt = Date.now();
+        acc.cooldownUntil = 0;
+        acc.cooldownReason = null;
+        touchSession(sessionID, acc.id, model);
+        runtime.updated = Date.now();
+        if (!wantsStream) {
+          const out = isChat ? chatCompletionFromResponse(result.response, model) : result.response;
+          sendJson(res, 200, out);
+        }
+        clientFinished = true;
+        log(`req ${reqId} done: model=${model} account=${acc.label} in=${u.input} out=${u.output} cached=${u.cached} ms=${result.ms} attempts=${attempt}`);
+        break;
+      }
+
+      // Failure handling
+      lastFailure = { ...result };
+      if (clientFinished && result.delivered) { tried.add(acc.id); break; }
+      pushRecentError({
+        kind: result.committed ? "post_commit" : "upstream",
+        status: result.status ?? null, account: acc.label, model, sessionID,
+        code: result.code || null, detail: String(result.message || result.bodyText || "").slice(0, 200),
+      });
+      log(`req ${reqId} attempt ${attempt} failed: account=${acc.label} status=${result.status ?? "-"} code=${result.code || "-"} msg=${String(result.message || "").slice(0, 180)}`);
+
+      if (result.unauthorized) {
+        if (!acc._didForceRefresh) {
+          acc._didForceRefresh = true;
+          acc._forceRefreshOnce = true;
+          log(`req ${reqId}: 401 for ${acc.label} — forcing token refresh and retrying`);
+          continue;
+        }
+        tried.add(acc.id);
+        continue;
+      }
+      if (result.rateLimited) {
+        if (result.cooldownUntil) { acc.cooldownUntil = Math.max(acc.cooldownUntil || 0, result.cooldownUntil); acc.cooldownReason = result.code || "rate_limited"; }
+        tried.add(acc.id);
+        log(`req ${reqId}: account ${acc.label} cooling until ${acc.cooldownUntil ? new Date(acc.cooldownUntil).toISOString() : "?"} (${acc.cooldownReason})`);
+        continue;
+      }
+      if (result.terminal && !result.retryable) {
+        if (!result.delivered) {
+          const status = result.status >= 400 && result.status < 600 ? result.status : 400;
+          if (wantsStream) {
+            if (streamState?.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; }
+            if (isChat) { streamState.chatSink.onError(result.message, result.code); streamState.chatSink.onDone(); try { res.end(); } catch {} }
+            else { const payload = { type: "error", code: result.code || "invalid_request_error", message: result.message || "invalid request", param: null, sequence_number: 0 }; try { res.write(`event: error\ndata: ${JSON.stringify(payload)}\n\n`); res.end(); } catch {} }
+          } else {
+            let obj;
+            const parsed = result.bodyText && safeParseJson(result.bodyText);
+            if (parsed && (parsed.error || parsed.detail)) obj = parsed.error ? parsed : openaiError(typeof parsed.detail === "string" ? parsed.detail : parsed.detail?.message || result.message, "invalid_request_error", result.code);
+            else obj = openaiError(result.message || `upstream HTTP ${status}`, result.type || "invalid_request_error", result.code);
+            sendJson(res, status, obj);
+          }
+          clientFinished = true;
+        }
+        tried.add(acc.id);
+        break;
+      }
+      // transient / post-commit failure: cannot retry after commit
+      if (result.committed) { clientFinished = true; tried.add(acc.id); break; }
+      tried.add(acc.id);
+      const delay = backoffDelay(attempt);
+      if (Date.now() + delay >= deadline) break;
+      // If other accounts exist, try them quickly; only sleep when coming back around.
+      if (selectAccount(sessionID, tried)) continue;
+      await sleep(delay, () => clientClosed || res.writableEnded);
+      tried.clear();
+    }
+
+    if (success) return;
+
+    // Exhausted retries / accounts: surface the last real failure.
+    if (clientFinished || res.writableEnded) return;
+    if (streamState?.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; }
+    const f = lastFailure || { status: 503, code: "no_account", message: "no usable Codex account available", type: "upstream_error" };
+    log(`req ${reqId} giving up after ${attempt} attempt(s): ${f.code || ""} ${String(f.message || "").slice(0, 200)}`);
+    if (wantsStream) {
+      if (isChat) {
+        streamState.chatSink.onError(f.message || "codex-proxy failed", f.code || "proxy_error");
+        streamState.chatSink.onDone();
+        try { res.end(); } catch {}
+      } else {
+        let message = f.message || "codex-proxy failed";
+        let code = f.code || "proxy_error";
+        if (f.rateLimited) {
+          // include the reset time if known
+          code = f.code || "usage_limit_reached";
+          if (f.cooldownUntil) message = `${message} (resets at ${new Date(f.cooldownUntil).toISOString()})`;
+        }
+        const payload = { type: "error", code, message, param: null, sequence_number: 0 };
+        try { res.write(`event: error\ndata: ${JSON.stringify(payload)}\n\n`); res.end(); } catch {}
+      }
+    } else {
+      const status = Number.isFinite(f.status) || (f.status >= 400 && f.status < 600) ? (f.status || 502) : 502;
+      let obj = null;
+      if (f.bodyText) { const parsed = safeParseJson(f.bodyText); if (parsed && (parsed.error || parsed.detail)) obj = parsed.error ? parsed : openaiError(typeof parsed.detail === "string" ? parsed.detail : parsed.detail?.message || f.message, "invalid_request_error", f.code); }
+      if (!obj) obj = openaiError(f.message || "codex-proxy failed", f.type || (f.rateLimited ? "rate_limit_error" : "upstream_error"), f.code || null);
+      sendJson(res, status >= 400 && status < 600 ? status : 502, obj);
+    }
+  } catch (e) {
+    log(`req ${reqId} handler crash: ${e?.stack || e}`);
+    try {
+      if (streamState?.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; }
+      if (wantsStream && !res.writableEnded) {
+        if (isChat) { streamState.chatSink.onError(String(e?.message || e), "proxy_error"); streamState.chatSink.onDone(); res.end(); }
+        else { res.write(`event: error\ndata: ${JSON.stringify({ type: "error", code: "proxy_error", message: String(e?.message || e), param: null, sequence_number: 0 })}\n\n`); res.end(); }
+      } else if (!res.headersSent) sendJson(res, 502, jsonError(String(e?.message || e), "proxy_error"));
+    } catch {}
+  } finally {
+    if (streamState?.keepalive) { clearInterval(streamState.keepalive); streamState.keepalive = null; }
+    runtime.streams.delete(streamKey);
+    runtime.active = Math.max(0, runtime.active - 1);
+    runtime.updated = Date.now();
+    try { res.removeListener("close", onClose); } catch {}
+    try { if (!res.writableEnded) res.end(); } catch {}
+  }
+}
+
+function backoffDelay(attempt) {
+  const table = [300, 600, 1200, 2000, 3000, 5000, 8000];
+  return table[Math.min(table.length - 1, Math.max(0, attempt - 1))] || 3000;
+}
+
+async function handleRequest(req, res) {
+  const url = routeUrl(req);
+  if (!url) return sendJson(res, 400, jsonError("bad request url", "invalid_request_error"));
+  const method = (req.method || "GET").toUpperCase();
+  const p = url.pathname.replace(/\/+$/, "") || "/";
+
+  if (method === "OPTIONS") {
+    res.writeHead(204, {
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "GET,POST,OPTIONS",
+      "access-control-allow-headers": "content-type,authorization,x-opencode-session-id",
+    });
+    return res.end();
+  }
+  if (method === "GET" && (p === "/health" || p === "/healthz")) return sendJson(res, 200, { ok: true, service: "codex-proxy", version: VERSION });
+  if (method === "GET" && p === "/status") return sendJson(res, 200, statusReport());
+  if (method === "GET" && (p === "/accounts" || p === "/keys")) {
+    ensureAccountsFresh();
+    return sendJson(res, 200, {
+      accounts: [...accounts.values()].map(accountSummary),
+      pins: [...pins].map(([sid, pin]) => ({ session: sid, account: pin.account, ts: pin.ts })),
+    });
+  }
+  if (method === "GET" && p === "/usage") return sendJson(res, 200, usageReport());
+  if (method === "POST" && (p === "/accounts" || p === "/keys")) {
+    let j = {};
+    try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
+    ensureAccountsFresh();
+    if (j.reload === true) { ensureAccountsFresh({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
+    if (j.refresh === true) {
+      const results = [];
+      for (const acc of accounts.values()) {
+        if (acc.needsLogin) { results.push({ account: acc.id, ok: false, error: acc.needsLoginReason }); continue; }
+        try { await getFreshToken(acc, { force: true }); results.push({ account: acc.id, ok: true, expiresAt: acc.expiresAt }); }
+        catch (e) { results.push({ account: acc.id, ok: false, error: e?.message || String(e) }); }
+      }
+      return sendJson(res, 200, { ok: results.every((r) => r.ok), results });
+    }
+    if (j.pin && typeof j.pin === "object" && typeof j.pin.session === "string" && typeof j.pin.account === "string") {
+      const target = [...accounts.values()].find((a) => a.id === j.pin.account || a.label === j.pin.account || a.email === j.pin.account);
+      if (!target) return sendJson(res, 404, jsonError(`account ${j.pin.account} not found`, "invalid_request_error"));
+      setPin(j.pin.session, target.id);
+      saveStateNow();
+      return sendJson(res, 200, { ok: true, session: j.pin.session, account: target.id });
+    }
+    if (typeof j.unpin === "string") {
+      pins.delete(j.unpin);
+      saveStateNow();
+      return sendJson(res, 200, { ok: true, unpinned: j.unpin });
+    }
+    return sendJson(res, 400, jsonError("unknown accounts operation", "invalid_request_error"));
+  }
+  if (method === "GET" && (p === "/v1/models" || p === "/models")) {
+    const models = (await refreshCatalog().catch(() => null)) || catalogModelsSync();
+    const now = Math.floor(Date.now() / 1000);
+    const data = models.map((m) => ({
+      id: m.slug,
+      object: "model",
+      created: 0,
+      owned_by: "codex",
+      name: m.display_name || m.slug,
+      context_window: m.context_window || null,
+      default_reasoning_level: m.default_reasoning_level || null,
+      supported_reasoning_levels: (m.supported_reasoning_levels || []).map((x) => (typeof x === "string" ? x : x?.effort)).filter(Boolean),
+      visibility: m.visibility || "list",
+    }));
+    return sendJson(res, 200, { object: "list", data, created: now });
+  }
+  if (method === "GET" && p.startsWith("/v1/models/")) {
+    const id = decodeURIComponent(p.slice("/v1/models/".length));
+    const models = (await refreshCatalog().catch(() => null)) || catalogModelsSync();
+    const m = models.find((x) => x.slug === id || x.slug === id.replace(/^codex\//, ""));
+    if (!m) return sendJson(res, 404, jsonError(`model ${id} not found`, "invalid_request_error", "model_not_found"));
+    return sendJson(res, 200, { id: m.slug, object: "model", created: 0, owned_by: "codex" });
+  }
+  if (method === "POST" && (p === "/v1/responses" || p === "/responses")) {
+    let raw = "";
+    try { raw = await readBody(req); } catch (e) { return sendJson(res, 413, jsonError(e?.message || "body too large", "invalid_request_error")); }
+    return handleResponses(req, res, raw, "responses");
+  }
+  if (method === "POST" && (p === "/v1/chat/completions" || p === "/chat/completions")) {
+    let raw = "";
+    try { raw = await readBody(req); } catch (e) { return sendJson(res, 413, jsonError(e?.message || "body too large", "invalid_request_error")); }
+    return handleResponses(req, res, raw, "chat");
+  }
+  if (method === "POST" && p === "/v1/responses/compact") {
+    // Compaction is performed by OpenCode itself through /v1/responses; no native compact call needed.
+    return sendJson(res, 404, jsonError("native /responses/compact is not supported by codex-proxy; use /v1/responses", "invalid_request_error", "unsupported_endpoint"));
+  }
+  return sendJson(res, 404, jsonError(`unknown route ${method} ${p}`, "invalid_request_error", "not_found"));
+}
+
+// ---------------------------------------------------------------------------
+// Server lifecycle (coralbricks-proxy pattern: hot-reload guard, EADDRINUSE retry,
+// crash-proofing, standalone mode)
+// ---------------------------------------------------------------------------
+
+const CODE_STAMP = (() => {
+  try { return stampOf(fileURLToPath(import.meta.url)); } catch { return ""; }
+})();
+
+async function startServer(port, mode = "plugin") {
+  // OpenCode V2 calls setup() once per loaded location. Reuse the already-listening
+  // server when this module's code has not changed instead of closing and rebinding
+  // the port on every new location (which also caused EADDRINUSE retry noise).
+  const existingServer = globalThis.__codexProxyServer;
+  if (existingServer && existingServer.listening && existingServer.__codexStamp === CODE_STAMP && existingServer.__codexPort === port) {
+    if (mode === "plugin") log(`reusing running proxy on http://${LISTEN_HOST}:${port}`);
+    return existingServer;
+  }
+  const server = createServer();
+  server.__codexStamp = CODE_STAMP;
+  server.__codexPort = port;
+  server.on("request", (req, res) => {
+    handleRequest(req, res).catch((err) => {
+      log(`handler crash: ${err?.stack || err}`);
+      try {
+        if (!res.headersSent) res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(jsonError(String(err?.message || err), "proxy_error")));
+      } catch {}
+    });
+  });
+  server.on("checkContinue", (req, res) => {
+    try { res.writeContinue(); } catch {}
+    handleRequest(req, res).catch(() => {});
+  });
+  server.on("clientError", (err, socket) => {
+    try { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); } catch {}
+  });
+
+  let listenRetryTimer = null;
+  let shuttingDown = false;
+  const scheduleListenRetry = () => {
+    if (shuttingDown || listenRetryTimer) return;
+    listenRetryTimer = setTimeout(() => {
+      listenRetryTimer = null;
+      if (!shuttingDown) listen();
+    }, 5000);
+    listenRetryTimer.unref?.();
+  };
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (listenRetryTimer) { clearTimeout(listenRetryTimer); listenRetryTimer = null; }
+    try { server.closeAllConnections?.(); } catch {}
+    try { server.close(() => {}); } catch {}
+  };
+  server.__codexShutdown = shutdown;
+
+  try {
+    const prev = globalThis.__codexProxyServer;
+    globalThis.__codexProxyServer = null;
+    if (prev) {
+      try { prev.__codexShutdown?.(); } catch {}
+      try { prev.closeAllConnections?.(); } catch {}
+      await new Promise((resolve) => { try { prev.close(resolve); } catch { resolve(); } });
+    }
+  } catch {}
+  globalThis.__codexProxyServer = server;
+
+  const listen = () => {
+    if (shuttingDown) return;
+    server.listen(port, LISTEN_HOST, () => {
+      if (listenRetryTimer) { clearTimeout(listenRetryTimer); listenRetryTimer = null; }
+      log(`listening (${mode}) on http://${LISTEN_HOST}:${port} -> ${UPSTREAM_BASE}`);
+    });
+  };
+  server.on("error", (err) => {
+    if (shuttingDown) return;
+    if (err && err.code === "EADDRINUSE") {
+      log(`port ${port} busy — retrying every 5s (another codex-proxy instance may be serving; takeover on release)`);
+      scheduleListenRetry();
+    } else {
+      log(`server error: ${err?.stack || err}`);
+    }
+  });
+  listen();
+
+  if (!globalThis.__codexProxyCrashGuards && mode === "plugin") {
+    globalThis.__codexProxyCrashGuards = true;
+    process.on("unhandledRejection", (reason) => {
+      try { log(`swallowed unhandledRejection: ${(reason && (reason.stack || reason.message)) || reason}`); } catch {}
+    });
+    process.on("uncaughtException", (err) => {
+      try { log(`swallowed uncaughtException: ${(err && (err.stack || err.message)) || err}`); } catch {}
+    });
+  }
+  return server;
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode V2 provider registration
+// ---------------------------------------------------------------------------
+
+async function registerProvider(ctx, port) {
+  if (String(process.env.CODEX_PROXY_NO_REGISTER || "") === "1") return false;
+  if (!ctx?.provider?.transform) return false;
+  let mod;
+  try {
+    mod = await import("@opencode/plugin");
+  } catch (e) {
+    log(`@opencode/plugin import failed (provider not auto-registered): ${e?.message || e}`);
+    return false;
+  }
+  const Model = mod.Model || mod.default?.Model;
+  const Provider = mod.Provider || mod.default?.Provider;
+  if (!Model?.Info?.default || !Provider?.Info?.empty) {
+    log("provider auto-registration unavailable (Model/Provider helpers missing)");
+    return false;
+  }
+  const models = catalogModelsSync();
+  if (!models.length) return false;
+  const providerID = PROVIDER_ID;
+  const baseURL = `http://127.0.0.1:${port}/v1`;
+  const providerInfo = {
+    ...Provider.Info.empty(providerID),
+    name: "Codex (ChatGPT)",
+    activation: "enabled",
+    package: RESPONSES_PACKAGE,
+    settings: {
+      baseURL,
+      apiKey: "codex-proxy-local",
+      timeout: 1800000,
+      headerTimeout: 600000,
+      chunkTimeout: 600000,
+    },
+  };
+  const modelInfos = models.map((raw) => {
+    const info = modelDisplayInfo(raw);
+    const m = Model.Info.default(providerID, Model.ID.make(info.slug));
+    m.name = info.name;
+    m.family = "gpt";
+    m.capabilities = { tools: true, input: info.input, output: ["text"] };
+    m.limit = { context: info.context, output: info.output };
+    m.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+    m.status = "active";
+    m.enabled = true;
+    m.variants = info.efforts.map((effort) => ({ id: effort, settings: { reasoningEffort: effort } }));
+    if (info.defaultEffort && info.efforts.includes(info.defaultEffort)) {
+      m.experimental = { ...(m.experimental || {}), defaultVariant: info.defaultEffort };
+    }
+    return m;
+  });
+  try {
+    await ctx.provider.transform((editor) => {
+      const existing = editor.get(providerID);
+      if (existing) {
+        editor.update(providerID, (p) => {
+          p.name = providerInfo.name;
+          p.activation = "enabled";
+          p.package = RESPONSES_PACKAGE;
+          p.settings = { ...(p.settings || {}), ...providerInfo.settings };
+        });
+        editor.models.set(providerID, modelInfos);
+      } else {
+        editor.add({ info: providerInfo, models: modelInfos });
+      }
+    });
+    log(`registered OpenCode provider "${providerID}" with ${modelInfos.length} model(s) at ${baseURL}`);
+    return true;
+  } catch (e) {
+    log(`provider registration failed: ${e?.stack || e}`);
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Plugin export (RPC + setup) and standalone entry
+// ---------------------------------------------------------------------------
+
+const rpcSchema = { type: "object", additionalProperties: true };
+
+export const CodexRpc = {
+  id: "codex.panel",
+  events: {},
+  methods: {
+    status: { input: rpcSchema, output: rpcSchema },
+    usage: { input: rpcSchema, output: rpcSchema },
+    accounts: { input: rpcSchema, output: rpcSchema },
+  },
+};
+
+export default {
+  id: "codex-proxy",
+  async setup(ctx) {
+    const port = Number(process.env.CODEX_PROXY_PORT) || PORT_DEFAULT;
+    const jsonSafe = (value) => JSON.parse(JSON.stringify(value));
+    try {
+      if (ctx?.rpc?.register) {
+        await ctx.rpc.register(CodexRpc, {
+          status: async () => jsonSafe(statusReport()),
+          usage: async () => jsonSafe(usageReport()),
+          accounts: async () => {
+            ensureAccountsFresh();
+            return jsonSafe({ accounts: [...accounts.values()].map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })) });
+          },
+        });
+      }
+    } catch (e) { log(`could not register the RPC surface: ${e?.stack || e}`); }
+
+    loadState();
+    loadUsage();
+    ensureAccountsFresh({ force: true });
+    startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));
+    refreshCatalog().then(() => registerProvider(ctx, port)).catch((e) => log(`catalog/register failed: ${e?.stack || e}`));
+    // Do NOT shut down the shared HTTP server here: OpenCode V2 calls setup() per
+    // location, so a location unload/reload disposing its plugin instance must not
+    // tear down the proxy still used by other locations. The server lives on
+    // globalThis and is replaced only by startServer() on an explicit code change.
+    return () => { saveStateNow(); };
+  },
+};
+
+export const __test = {
+  normalizeResponsesBody,
+  chatToResponses,
+  chatCompletionFromResponse,
+  responseOutputText,
+  responseToolCalls,
+  createSseParser,
+  extractInBandError,
+  classifyHttpFailure,
+  normalizeUsage,
+  chatUsageFromResponses,
+  stableUuid,
+  parseAccountFile,
+  modelDisplayInfo,
+  normalizeCatalogModels,
+};
+
+const isMain = (() => {
+  try { if (import.meta.main) return true; } catch {}
+  try { return process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; }
+})();
+
+if (isMain) {
+  loadState();
+  loadUsage();
+  ensureAccountsFresh({ force: true });
+  startServer(Number(process.env.CODEX_PROXY_PORT) || PORT_DEFAULT, "standalone").catch((e) => { log(`startServer failed: ${e?.stack || e}`); process.exitCode = 1; });
+  refreshCatalog().catch(() => {});
+}

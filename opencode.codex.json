@@ -1,0 +1,120 @@
+{
+  "providers": {
+    "codex": {
+      "name": "Codex (ChatGPT)",
+      "package": "@opencode/ai/providers/openai-compatible/responses",
+      "settings": {
+        "baseURL": "http://127.0.0.1:17340/v1",
+        "apiKey": "codex-proxy-local",
+        "timeout": 1800000,
+        "headerTimeout": 600000,
+        "chunkTimeout": 600000
+      },
+      "models": {
+        "gpt-5.6-luna": {
+          "name": "GPT-5.6-Luna",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 272000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } }
+          ]
+        },
+        "gpt-5.6-sol": {
+          "name": "GPT-5.6-Sol",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 272000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-5.6-terra": {
+          "name": "GPT-5.6-Terra",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 272000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-6.1-sol": {
+          "name": "GPT-6.1-Sol",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 500000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-6.1-terra": {
+          "name": "GPT-6.1-Terra",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 500000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-6.2-astra": {
+          "name": "GPT-6.2-Astra",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 272000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-6.2-sol": {
+          "name": "GPT-6.2-Sol",
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 500000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        },
+        "gpt-6.3-astra": {
+          "name": "GPT-6.3-Astra",
+          "capabilities": { "tools": true, "input": ["text", "image", "audio"], "output": ["text"] },
+          "limit": { "context": 272000, "output": 128000 },
+          "variants": [
+            { "id": "low", "settings": { "reasoningEffort": "low" } },
+            { "id": "medium", "settings": { "reasoningEffort": "medium" } },
+            { "id": "high", "settings": { "reasoningEffort": "high" } },
+            { "id": "xhigh", "settings": { "reasoningEffort": "xhigh" } },
+            { "id": "max", "settings": { "reasoningEffort": "max" } },
+            { "id": "ultra", "settings": { "reasoningEffort": "ultra" } }
+          ]
+        }
+      }
+    }
+  }
+}
