@@ -1348,6 +1348,16 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const custom = shape.buildView({ usage, status: { accounts: [{ id: "x", label: "x", primary: true, quota: { primaryUsedPercent: 5, primaryWindowMinutes: 300, secondaryUsedPercent: 60, secondaryWindowMinutes: 10080 } }] }, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
     assert.deepEqual(custom.accounts[0].windows.map((w) => w.label), ["5-hour", "Weekly"]);
     assert.equal(custom.hero.pct, 60);
+    // Unconfirmed token-sharing accounts (no Codex login) show the unavailable
+    // message instead of 5h/Weekly quota, plus a Codex login button and local data.
+    const unconfirmedStatus = { accounts: [{ id: "oc-1", label: "ca…@example.com", email: "carol@example.com", fullLabel: "carol@example.com", plan: "team", source: "opencode oauth", sourceKind: "opencode-oauth", primary: false, cached: false, active: true, opencode: true, confirmed: false, needsLogin: false, cooling: false, quota: null, localUsage: { tokens5h: 12000, requests5h: 2, tokens7d: 50000, requests7d: 5 } }], recentErrors: [] };
+    const uv = shape.buildView({ usage, status: unconfirmedStatus, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
+    assert.equal(uv.accounts[0].confirmed, false);
+    assert.equal(uv.accounts[0].windows[0].pct, null);
+    assert.equal(uv.accounts[0].windows[0].tokens, 12000);
+    assert.equal(uv.quotaUnavailable, true);
+    assert.equal(uv.quotaBlocks.length, 0);
+    assert.equal(uv.hero.pct, null);
     assert.equal(v.errors.length, 1);
     assert.equal(v.bins.available, true);
     assert.equal(v.bins.list.length, 36);
@@ -1376,6 +1386,11 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"account-set-active-acc-2"') && rendered.includes('"account-active-acc-1"'), "Set active buttons / active badge");
     assert.ok(rendered.includes('"account-bar-5h-acc-1"') && rendered.includes('"account-bar-wk-acc-1"'), "small 5h + weekly bars inside each account");
     assert.ok(rendered.includes('"account-logout-acc-1"'), "Logout button per account");
+    const renderedU = JSON.stringify(panel.render(envFor({ statusReport: unconfirmedStatus }, true), view, { width: 440, active: true }));
+    assert.ok(renderedU.includes('"quota-unavailable"') && renderedU.includes("Unavailable due to no Codex login"), "unconfirmed quota message");
+    assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("Codex login"), "Codex login button for unconfirmed account");
+    assert.ok(renderedU.includes("local 12k 5h") && renderedU.includes("50k 7d"), "local usage shown for unconfirmed account");
+    assert.ok(renderedU.includes("carol@example.com"), "hover help shows the full email");
     // email is hidden in the row title (acc1/acc2 shown); it only appears in hover help
     assert.ok(rendered.includes('"text","args":["acc1"') || rendered.includes('"acc1"'), "neutral acc label");
     assert.equal(v.accounts[0].active, true);

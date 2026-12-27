@@ -47,6 +47,12 @@ function accountRows(status, now) {
     const primaryResetAt = q.primaryResetAt != null ? num(q.primaryResetAt) : 0;
     const secondaryResetAt = q.secondaryResetAt != null ? num(q.secondaryResetAt) : 0;
     const local = (a && a.localUsage) || {};
+    const confirmed = !(a && a.confirmed === false);
+    // Unconfirmed accounts (no Codex login): plan quota is unavailable; keep the
+    // local token counts so the row tooltip can still show local usage.
+    const localWindow = (id, label, tokens) => ({
+      id, label, pct: null, tokens: num(tokens), resetAt: 0, resetSec: 0, local: true, unavailable: !confirmed,
+    });
     const windows = [];
     if (primary != null) {
       windows.push({
@@ -57,9 +63,7 @@ function accountRows(status, now) {
         resetSec: primaryResetAt > 0 ? Math.max(0, Math.round((primaryResetAt - at) / 1000)) : 0,
       });
     } else {
-      // Plan quota unknown (e.g. OpenCode token-sharing OAuth): fall back to the
-      // local tokens this account used through codex-proxy in the last 5 hours.
-      windows.push({ id: "fiveHour", label: "5-hour", pct: null, tokens: num(local.tokens5h), resetAt: 0, resetSec: 0, local: true });
+      windows.push(localWindow("fiveHour", "5-hour", local.tokens5h));
     }
     if (secondary != null) {
       windows.push({
@@ -70,12 +74,14 @@ function accountRows(status, now) {
         resetSec: secondaryResetAt > 0 ? Math.max(0, Math.round((secondaryResetAt - at) / 1000)) : 0,
       });
     } else {
-      windows.push({ id: "week", label: "Weekly", pct: null, tokens: num(local.tokens7d), resetAt: 0, resetSec: 0, local: true });
+      windows.push(localWindow("week", "Weekly", local.tokens7d));
     }
     return {
       id: String((a && a.id) || ""),
       ordinal: index + 1,
       label: String((a && a.label) || (a && a.id) || "account"),
+      email: String((a && a.email) || ""),
+      fullLabel: String((a && a.fullLabel) || (a && a.email) || (a && a.label) || (a && a.id) || "account"),
       plan: (a && a.plan) || q.planType || "",
       source: String((a && a.source) || ""),
       kind: (a && a.sourceKind) || ((a && a.primary) ? "codex-login" : (a && a.cached) ? "cached-identity" : "file"),
@@ -83,6 +89,7 @@ function accountRows(status, now) {
       cached: !!(a && a.cached),
       active: !!(a && a.active),
       opencode: !!(a && a.opencode),
+      confirmed,
       needsLogin: !!(a && a.needsLogin),
       needsLoginReason: (a && a.needsLoginReason) || "",
       cooling: !!(a && a.cooling),
@@ -251,7 +258,8 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
         { id: "week", label: "Weekly", pct: null, resetAt: 0, resetSec: 0 },
       ])
     : [];
-  const quotaBlocks = pick ? windowsForPick.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
+  const quotaUnavailable = !!(pick && pick.confirmed === false);
+  const quotaBlocks = pick && !quotaUnavailable ? windowsForPick.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
   return {
     win,
     now: num(now),
@@ -263,6 +271,7 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
     bins,
     seriesWindow: bins.window,
     quotaBlocks,
+    quotaUnavailable,
     quotaAccount: pick ? `acc${pick.ordinal}` : null,
     accounts,
     errors: errorRows(status),

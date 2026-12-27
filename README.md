@@ -49,11 +49,13 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 > tracking or smart routing.
 
 **1. Sign in once per ChatGPT account — Codex itself is optional.** The easiest way: install the
-plugin (step 2), open the **Codex** dashboard tab and click **Add account**. codex-proxy runs an
-**emulated Codex OAuth** sign-in in your browser with all of Codex's permissions (client
-`app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read
-api.connectors.invoke`) — **Codex does not need to be installed**. If you already use Codex, the
-plugin also reads its login from `~/.codex/auth.json` automatically:
+plugin (step 2), open the **Codex** dashboard tab and click **Add account** (OpenCode's own ChatGPT
+OAuth). The new account starts **unconfirmed** and uses locally tracked usage. Click **Codex login**
+on an unconfirmed account to run codex-proxy's **emulated Codex OAuth** in your browser with all of
+Codex's permissions (client `app_EMoamEEZ73f0CkXaXp7hrann`, scopes
+`openid profile email offline_access api.connectors.read api.connectors.invoke`) — **Codex does not
+need to be installed**. That unlocks the real 5-hour / Weekly plan quota. If you already use Codex,
+the plugin also reads its login from `~/.codex/auth.json` automatically:
 
 - **ChatGPT desktop app (includes Codex):** download and install it from
   **https://chatgpt.com/download/** (Windows, macOS, Linux), start the app, sign in with your ChatGPT
@@ -64,10 +66,10 @@ plugin also reads its login from `~/.codex/auth.json` automatically:
   should say `Logged in using ChatGPT`.
 
 Codex (when installed) saves its login in **`~/.codex/auth.json`**, which codex-proxy reads
-automatically. Accounts added through **Add account** are saved as cached identities in `accounts/`
-(the emulated Codex OAuth credential has full Codex permissions, so it can also read the 5-hour /
-weekly plan usage from `wham/usage`); OpenCode's own "Sign in with ChatGPT" OAuth connections are
-mirrored too.
+automatically. Accounts added through **Add account** are OpenCode's own "Sign in with ChatGPT" OAuth
+connections (mirrored automatically). Clicking **Codex login** saves an emulated Codex credential in
+`accounts/` (full Codex permissions, so it can read the 5-hour / weekly plan usage from
+`wham/usage`).
 
 > **Tip:** if Codex models are restricted for your workspace, enable **All Open Source Software (OSS)**
 > under External access: **https://admin.openai.com/external-access**. The workspace-specific page
@@ -195,19 +197,20 @@ never loses the previous one:
   stores the resulting credential in its own credential store; the new account appears in Accounts
   automatically as an `opencode` identity. If OpenCode's OAuth endpoint is unavailable it falls back
   to the **emulated Codex OAuth** flow below (no Codex install needed).
-- **Emulated Codex OAuth (full Codex permissions)** — for 5h/weekly plan usage on token-sharing-only
-  accounts, codex-proxy runs the Codex CLI OAuth flow itself: client `app_EMoamEEZ73f0CkXaXp7hrann`,
-  scopes `openid profile email offline_access api.connectors.read api.connectors.invoke`, PKCE S256,
-  local callback on `127.0.0.1:1455` (fallback `1457`), `originator=codex_cli_rs`. It starts
-  automatically right after **Add account** finishes for the newly added account (so its plan quota
-  works immediately), and otherwise (once per email, 15-min throttle) when the active account is
-  token-sharing, has no legacy Codex credential, and its plan quota is missing or stale (older than
-  5 minutes). It can also be used as the Add account fallback — **Codex does not need to be
-  installed**. The resulting
-  credential is a full Codex login saved in `accounts/` and is used to read `wham/usage`; until it
-  exists the dashboard shows the account's local 5h/7d token counts instead. You can also start it
-  manually at any time with `POST /accounts {"codexLogin": true}` (the dashboard's **Add account**
-  button uses OpenCode's own OAuth flow instead).
+- **Codex login (emulated Codex OAuth, full Codex permissions)** — for 5h/weekly plan usage on
+  token-sharing-only accounts, codex-proxy runs the Codex CLI OAuth flow itself: client
+  `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read
+  api.connectors.invoke`, PKCE S256, local callback on `127.0.0.1:1455` (fallback `1457`),
+  `originator=codex_cli_rs` (plus `login_hint` for the chosen account). It is **manual**: click
+  **Codex login** on an unconfirmed account row (or call
+  `POST /accounts {"codexLogin": true, "account": "<account-id>"}`); it is never started
+  automatically. It can also be used as the Add account fallback — **Codex does not need to be
+  installed**. The resulting credential is a full Codex login saved in `accounts/` and is used to
+  read `wham/usage`.
+- **Unconfirmed accounts** — a token-sharing account with no Codex login for its email is marked
+  **unconfirmed**. codex-proxy still tracks its usage locally (tokens/requests in 5h and 7d), but
+  the 5-hour / Weekly quota is shown as **"Unavailable due to no Codex login"** instead of a
+  percentage. Clicking **Codex login** confirms it and switches those blocks to real plan quota.
 - **Logout** — every row in the Accounts section has a **Logout** button (or call
   `POST /accounts {"logout": "<account-id>"}`). For `opencode` identities it revokes the token and
   deletes the credential through OpenCode's `/api/credential/<id>` endpoint; for cached identities it
@@ -252,8 +255,9 @@ bottom:
 - **5-hour + Weekly usage blocks** — two separate Prism-style blocks right above "Tokens by model"
   for the **active account** (or the first identity with quota data): clock icon, window label,
   percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
-  `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown. When no
-  quota has been observed yet they render with a `—` placeholder.
+  `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown. When the
+  active account is unconfirmed (no Codex login) they are replaced by **"Unavailable due to no Codex
+  login"**; a confirmed account with no quota reading yet shows a `—` placeholder.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
 - **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total
@@ -264,9 +268,11 @@ bottom:
 - **Recent errors** — the newest upstream failures recorded by `/status`.
 - **Accounts** — the last section of the tab, with an **Add account** button next to the identity
   count. Each identity row shows a neutral label (`acc1`, `acc2`, … — the email is hidden and only
-  appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars, a
-  **Set active** button (or an **Active** badge) and **Logout**. Setting an account active makes it
-  the preferred identity for new sessions, repins live sessions to it, and activates the matching
+  appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars (or
+  **"Unavailable due to no Codex login"** for unconfirmed accounts, with local token counts in the
+  row), a **Codex login** button for unconfirmed accounts, a **Set active** button (or an **Active**
+  badge) and **Logout**. Setting an account active makes it the preferred identity for new sessions,
+  repins live sessions to it, and activates the matching
   OpenCode credential when it is an OpenCode OAuth identity. The top usage blocks and header ring
   follow the active account.
 
@@ -310,15 +316,15 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `POST /v1/responses` | OpenAI Responses API (stream or non-stream) |
 | `POST /v1/chat/completions` | OpenAI Chat Completions (stream or non-stream) |
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
-| `GET /status` | active streams, retries, identities (masked), quota, pins, sessions, recent errors |
+| `GET /status` | active streams, retries, identities (masked label + full email for hover tooltips), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
-| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to `codex login`), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to emulated Codex OAuth), `{"codexLogin":true,"account":"<id>"}` (emulated Codex OAuth for an unconfirmed account), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
 | `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
 
 The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`,
-`accounts`, `addAccount`, `logoutAccount`, `setActiveAccount`).
+`accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`).
 
 ## Usage, cost and stored files
 

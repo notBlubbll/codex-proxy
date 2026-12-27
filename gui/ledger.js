@@ -143,9 +143,16 @@ function accountStatus(a) {
 }
 
 function accountHelp(a) {
-  const bits = [a.label];
+  const bits = [a.email || a.fullLabel || a.label];
   if (a.plan) bits.push(`plan ${a.plan}`);
   bits.push(a.opencode ? "OpenCode ChatGPT OAuth" : a.primary ? "live Codex login" : a.cached ? "cached identity" : a.source || "file");
+  if (a.confirmed === false) {
+    bits.push("unconfirmed (no Codex login) — 5h/Weekly quota unavailable");
+    const w5 = a.windows.find((w) => w.id === "fiveHour");
+    const wk = a.windows.find((w) => w.id === "week");
+    if (w5) bits.push(`local 5h ${fmt.fmtTokens(w5.tokens || 0)} tokens`);
+    if (wk) bits.push(`local 7d ${fmt.fmtTokens(wk.tokens || 0)} tokens`);
+  }
   if (a.primaryUsed != null) bits.push(`5h window ${Math.round(a.primaryUsed)}% used`);
   if (a.secondaryUsed != null) bits.push(`weekly window ${Math.round(a.secondaryUsed)}% used`);
   if (a.primaryResetAt) bits.push(`5h resets in ${fmt.fmtCountdown((a.primaryResetAt - Date.now()) / 1000)}`);
@@ -160,6 +167,19 @@ function accountHelp(a) {
 // Codex identity. Threshold colours: text-muted → status-warning at 80% →
 // status-danger at 100%.
 function buildQuotaBlocks(env, view, pal, v, innerW) {
+  if (v.quotaUnavailable) {
+    return ui.col(
+      { key: "quota-unavailable", w: "full", px: 10, py: 8, gap: 2, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help: `${v.quotaAccount || "This account"} has no Codex login, so 5-hour and Weekly plan quota is unavailable — use Codex login on the account below to enable it.` },
+      [
+        ui.row({ w: "full", gap: 6, align: "center" }, compact([
+          ui.icon("clock", { size: 13, color: "icon-weak" }),
+          ui.text("Unavailable due to no Codex login", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
+          v.quotaAccount ? ui.text(v.quotaAccount, { ...TINY, tabular: true, color: "text-faint", noWrap: true }) : null,
+        ])),
+        ui.text("5-hour and Weekly quota need a Codex login for this account.", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+      ],
+    );
+  }
   if (!v.quotaBlocks || v.quotaBlocks.length === 0) return null;
   const blockW = Math.max(96, Math.floor((innerW - 6) / 2) - 20);
   const blocks = v.quotaBlocks.map((w) => {
@@ -225,40 +245,56 @@ function buildAccounts(env, view, pal, v, innerW) {
     v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
-      const tag = a.primary ? "live" : a.opencode ? "opencode" : a.cached ? "cached" : (a.source || "file");
-      const sub = [a.plan ? a.plan : null, tag, accountStatus(a)].filter(Boolean).join(" · ");
+      const w5 = a.windows.find((w) => w.id === "fiveHour");
+      const wk = a.windows.find((w) => w.id === "week");
+      const tag = a.confirmed === false ? "unconfirmed" : a.primary ? "live" : a.opencode ? "opencode" : a.cached ? "cached" : (a.source || "file");
+      const localNote = a.confirmed === false
+        ? `local ${fmt.fmtTokens(w5 ? w5.tokens : 0)} 5h · ${fmt.fmtTokens(wk ? wk.tokens : 0)} 7d`
+        : null;
+      const sub = [a.plan ? a.plan : null, tag, localNote, accountStatus(a)].filter(Boolean).join(" · ");
       // Emails are hidden by default; show acc1/acc2/… and reveal the account
       // email (plus details) in the row's hover tooltip.
       const displayLabel = `acc${a.ordinal}`;
+      const hoverLabel = a.email || a.fullLabel || a.label;
+      const codexLoginBtn = a.confirmed === false
+        ? ui.row(
+            { key: `account-codex-login-${a.id}`, role: "button", label: `Codex login ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Sign ${displayLabel} (${hoverLabel}) in with Codex to enable 5-hour and Weekly plan quota`, onPress: view.Handler(() => { if (env.codexLoginAccount) env.codexLoginAccount(a.id); }) },
+            [ui.text("Codex login", { ...MICRO, color: "text-chrome", noWrap: true })],
+          )
+        : null;
       const setActiveBtn = a.active
-        ? ui.row({ key: `account-active-${a.id}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-1", border: "border-base", borderWidth: 0.5, help: `${displayLabel} is the active account` }, [
+        ? ui.row({ key: `account-active-${a.id}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-1", border: "border-base", borderWidth: 0.5, help: `${displayLabel} is the active account (${hoverLabel})` }, [
             ui.text("Active", { ...MICRO, color: "text-muted", noWrap: true }),
           ])
         : ui.row(
-            { key: `account-set-active-${a.id}`, role: "button", label: `Set active account ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Use ${displayLabel} as the active account (${a.label}) for new sessions`, onPress: view.Handler(() => { if (env.setActiveAccount) env.setActiveAccount(a.id); }) },
+            { key: `account-set-active-${a.id}`, role: "button", label: `Set active account ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Use ${displayLabel} as the active account (${hoverLabel}) for new sessions`, onPress: view.Handler(() => { if (env.setActiveAccount) env.setActiveAccount(a.id); }) },
             [ui.text("Set active", { ...MICRO, color: "text-chrome", noWrap: true })],
           );
       const logoutBtn = ui.row(
-        { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${a.label})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
+        { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${hoverLabel})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
-      const w5 = a.windows.find((w) => w.id === "fiveHour");
-      const wk = a.windows.find((w) => w.id === "week");
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
+      const quotaRow = a.confirmed === false
+        ? ui.row({ w: "full", px: 12, pl: 31, h: 16, align: "center", help: `Unavailable due to no Codex login. Local usage: ${fmt.fmtTokens(w5 ? w5.tokens : 0)} tokens in 5h, ${fmt.fmtTokens(wk ? wk.tokens : 0)} tokens in 7d.` }, [
+            ui.text("Unavailable due to no Codex login", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+          ])
+        : ui.row({ w: "full", px: 12, pl: 31, gap: 10, align: "center" }, [
+            accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
+            accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
+          ]);
       rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 5, py: 6 }, [
-        ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, [
+        ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, compact([
           ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
           ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
             ui.text(displayLabel, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
             ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ]),
+          codexLoginBtn,
           setActiveBtn,
           logoutBtn,
-        ]),
-        ui.row({ w: "full", px: 12, pl: 31, gap: 10, align: "center" }, [
-          accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
-          accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
-        ]),
+        ])),
+        quotaRow,
       ]));
     });
   }

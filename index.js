@@ -635,7 +635,7 @@ function openExternalUrl(url) {
   } catch (e) { log(`could not open browser: ${e?.message || e}`); }
 }
 
-const ocSync = (globalThis.__codexProxyOcSync ||= { at: 0, promise: null, newTokenSharingAt: 0, newTokenSharingEmail: "" });
+const ocSync = (globalThis.__codexProxyOcSync ||= { at: 0, promise: null });
 
 // Mirror OpenCode's OpenAI OAuth connections (chatgpt-token-sharing and the
 // legacy Codex browser/device methods) into the codex-proxy account pool.
@@ -698,12 +698,6 @@ async function syncOpenCodeIdentities({ force = false } = {}) {
       acc.needsLoginReason = null;
       if (isNew) {
         accounts.set(id, acc);
-        if (methodID === "chatgpt-token-sharing") {
-          // Remember freshly added token-sharing accounts so their emulated
-          // Codex quota login starts right away (not after the stale window).
-          ocSync.newTokenSharingAt = Date.now();
-          ocSync.newTokenSharingEmail = String(email || "").toLowerCase();
-        }
         log(`opencode identity loaded: ${label} (${methodID}, ${conn.id})`);
       }
     }
@@ -1334,12 +1328,6 @@ async function refreshWhamQuota(acc) {
   }
 }
 
-// Emulate the Codex (legacy) OAuth login through OpenCode's own built-in
-// "Codex browser (legacy)" integration method so a token-sharing-only account
-// gets a legacy Codex credential whose access token CAN read wham/usage plan
-// quota. Runs once per email (15 min throttle) when quota is missing.
-const legacyQuotaOAuth = (globalThis.__codexProxyLegacyQuota ||= new Map());
-
 // Emulated Codex OAuth: the exact Codex CLI flow (client app_EMoamEEZ73f0CkXaXp7hrann,
 // scopes openid profile email offline_access api.connectors.read api.connectors.invoke,
 // PKCE S256, local callback on 127.0.0.1:1455/1457, originator codex_cli_rs) run by
@@ -1351,7 +1339,7 @@ const CODEX_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CODEX_OAUTH_SCOPES = "openid profile email offline_access api.connectors.read api.connectors.invoke";
 const codexOAuthPending = (globalThis.__codexProxyCodexOAuth ||= { server: null, timer: null });
 
-async function startCodexOAuthFlow(purpose = "account") {
+async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {}) {
   // Replace any previous pending callback listener.
   try { codexOAuthPending.server?.close?.(); } catch {}
   if (codexOAuthPending.timer) { clearTimeout(codexOAuthPending.timer); codexOAuthPending.timer = null; }
@@ -1381,10 +1369,6 @@ async function startCodexOAuthFlow(purpose = "account") {
     try { server.close(); } catch {}
     if (codexOAuthPending.server === server) codexOAuthPending.server = null;
     if (result.ok) {
-      // A completed sign-in should not block a fresh emulated login if the
-      // resulting credential is later removed (e.g. by Logout); the 15-min
-      // throttle is only for retrying sign-ins the user has not completed.
-      if (result.email) legacyQuotaOAuth.delete(String(result.email).toLowerCase());
       ensureAccountsFresh({ force: true });
       refreshAllQuotas().catch(() => {});
     }
@@ -1466,6 +1450,7 @@ async function startCodexOAuthFlow(purpose = "account") {
     state,
     originator: "codex_cli_rs",
     prompt: "select_account",
+    ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString()}`;
   openExternalUrl(authUrl);
   log(`started emulated Codex OAuth (${purpose}) on 127.0.0.1:${port}`);
@@ -1476,62 +1461,33 @@ async function startCodexOAuthFlow(purpose = "account") {
   };
 }
 
-async function startLegacyCodexOAuth() {
-  return startCodexOAuthFlow("quota");
-}
-
 function hasLegacyCredentialFor(email) {
   const emailKey = String(email || "").toLowerCase();
   if (!emailKey) return false;
   return [...accounts.values()].some((a) => String(a.email || "").toLowerCase() === emailKey && !isTokenSharingAccount(a));
 }
 
-async function startQuotaOAuthFor(target, { bypassThrottle = false } = {}) {
-  if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return false;
-  if (!target || !target.email || !isTokenSharingAccount(target)) return false;
-  if (hasLegacyCredentialFor(target.email)) return false;
-  if (codexOAuthPending.server) return false; // a sign-in is already waiting in the browser
-  const emailKey = String(target.email).toLowerCase();
-  if (!bypassThrottle) {
-    const last = legacyQuotaOAuth.get(emailKey) || 0;
-    if (Date.now() - last < 15 * 60 * 1000) return false;
+// Manual "Codex login" (emulated Codex OAuth) for one unconfirmed account. The
+// login is never started automatically anymore; clicking the button on an
+// unconfirmed row confirms that account so its real 5h/Weekly quota can be read.
+async function codexLoginFor(id = "") {
+  ensureAccountsFresh();
+  await syncOpenCodeIdentities({ force: true });
+  let loginHint = "";
+  if (id) {
+    const target = visibleAccounts().find((a) => a.id === id || a.label === id || a.email === id) || accounts.get(id);
+    if (!target) return { ok: false, error: "not_found", message: `Account ${id} not found` };
+    loginHint = target.email || "";
   }
-  legacyQuotaOAuth.set(emailKey, Date.now());
-  ocSync.newTokenSharingAt = 0;
-  ocSync.newTokenSharingEmail = "";
   try {
-    await startLegacyCodexOAuth();
-    return true;
+    return await startCodexOAuthFlow("codex-login", { loginHint });
   } catch (e) {
-    log(`legacy Codex OAuth for quota failed: ${e?.message || e}`);
-    return false;
+    return { ok: false, error: "oauth_error", message: String(e?.message || e) };
   }
-}
-
-async function maybeStartLegacyQuotaOAuth() {
-  if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return;
-  const vis = visibleAccounts();
-  const active = vis.find((a) => a.id === activeAccount.id) || vis[0];
-  if (!active || !active.email) return;
-  const recentAdd = ocSync.newTokenSharingAt && Date.now() - ocSync.newTokenSharingAt < 2 * 60 * 1000;
-  const recent = recentAdd && ocSync.newTokenSharingEmail
-    ? vis.find((a) => isTokenSharingAccount(a) && String(a.email || "").toLowerCase() === ocSync.newTokenSharingEmail)
-    : null;
-  const target = recent || active;
-  if (!isTokenSharingAccount(target) || !target.email) return;
-  if (hasLegacyCredentialFor(target.email)) return;
-  // Persisted quota (e.g. from a previous emulated login that was logged out) is
-  // shown as-is, but only a legacy credential can refresh it — re-acquire one
-  // once the snapshot goes stale, or immediately for a freshly added account.
-  const q = target.quota;
-  const fresh = q && q.primaryUsedPercent != null && Date.now() - (Number(q.updatedAt) || 0) < 5 * 60 * 1000;
-  if (!recent && fresh) return;
-  await startQuotaOAuthFor(target, { bypassThrottle: !!recent });
 }
 
 async function refreshAllQuotas() {
   await Promise.allSettled([...accounts.values()].filter((a) => !isTokenSharingAccount(a) && !a.needsLogin).map((a) => refreshWhamQuota(a)));
-  await maybeStartLegacyQuotaOAuth();
 }
 
 function usableAccount(acc, now = Date.now()) {
@@ -1647,8 +1603,8 @@ function hasRetryableAccount() {
 }
 
 // Local tokens this account used through codex-proxy in the last 5h / 7d. Used
-// as the quota-bar fallback for OpenCode token-sharing credentials, whose access
-// tokens cannot read ChatGPT's wham/usage plan-quota endpoint.
+// for "unconfirmed" OpenCode token-sharing accounts (no Codex login yet), whose
+// access tokens cannot read ChatGPT's wham/usage plan-quota endpoint.
 function localUsageFor(acc) {
   loadUsage();
   const now = Date.now();
@@ -1669,8 +1625,12 @@ function localUsageFor(acc) {
 }
 
 function accountSummary(acc) {
-  const q = acc.quota || {};
   const isOpenCode = acc.format === "opencode";
+  // "Confirmed" = we have a credential that can read real plan quota (a legacy
+  // Codex login for the same email, or the account itself is a Codex login).
+  // Unconfirmed token-sharing accounts use local usage instead of stale quota.
+  const confirmed = !isTokenSharingAccount(acc) || hasLegacyCredentialFor(acc.email);
+  const q = confirmed && acc.quota ? acc.quota : {};
   const primary = !isOpenCode && path.resolve(acc.file) === PRIMARY_AUTH_FILE;
   const cached = !isOpenCode && isManagedIdentityFile(acc.file);
   const vis = visibleAccounts();
@@ -1680,6 +1640,8 @@ function accountSummary(acc) {
   return {
     id: acc.id,
     label: maskEmail(acc.label || acc.email || acc.id),
+    email: acc.email || "",
+    fullLabel: String(acc.label || acc.email || acc.id || ""),
     plan: acc.planType || q.planType || null,
     source: isOpenCode ? "opencode oauth" : path.basename(acc.file),
     sourceKind: isOpenCode ? "opencode-oauth" : primary ? "codex-login" : cached ? "cached-identity" : "file",
@@ -1689,6 +1651,7 @@ function accountSummary(acc) {
     opencode: isOpenCode,
     opencodeMethod: isOpenCode ? (acc.opencodeMethod || null) : null,
     format: acc.format,
+    confirmed,
     needsLogin: !!acc.needsLogin,
     needsLoginReason: acc.needsLogin ? acc.needsLoginReason : null,
     expiresAt: acc.expiresAt,
@@ -1696,7 +1659,7 @@ function accountSummary(acc) {
     cooldownUntil: acc.cooldownUntil || 0,
     cooldownReason: acc.cooldownReason || null,
     cooling: (acc.cooldownUntil || 0) > Date.now(),
-    quota: acc.quota ? {
+    quota: confirmed && acc.quota ? {
       primaryUsedPercent: q.primaryUsedPercent ?? null,
       primaryResetAt: q.primaryResetAt ?? null,
       primaryWindowMinutes: q.primaryWindowMinutes ?? null,
@@ -3335,11 +3298,11 @@ async function handleRequest(req, res) {
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
     ensureAccountsFresh();
     if (j.login === true) return sendJson(res, 200, await addAccount());
-    if (j.codexLogin === true || j.quotaLogin === true) {
+    if (j.codexLogin === true || j.quotaLogin === true || typeof j.codexLogin === "string") {
       // Explicitly start the emulated Codex OAuth (full Codex permissions, no
       // Codex install needed) — also used to refresh plan quota right away.
-      try { return sendJson(res, 200, await startLegacyCodexOAuth()); }
-      catch (e) { return sendJson(res, 500, jsonError(String(e?.message || e), "oauth_error")); }
+      const target = typeof j.codexLogin === "string" ? j.codexLogin : (typeof j.account === "string" ? j.account : typeof j.id === "string" ? j.id : "");
+      return sendJson(res, 200, await codexLoginFor(target));
     }
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
     if (typeof j.setActive === "string") return sendJson(res, 200, await setActiveAccount(j.setActive));
@@ -3630,6 +3593,7 @@ export const CodexRpc = {
     series: { input: rpcSchema, output: rpcSchema },
     accounts: { input: rpcSchema, output: rpcSchema },
     addAccount: { input: rpcSchema, output: rpcSchema },
+    codexLogin: { input: rpcSchema, output: rpcSchema },
     logoutAccount: { input: rpcSchema, output: rpcSchema },
     setActiveAccount: { input: rpcSchema, output: rpcSchema },
   },
@@ -3661,6 +3625,7 @@ export default {
             return jsonSafe({ accounts: visibleAccounts().map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: (visibleAccountFor(p.account) || { id: p.account }).id, ts: p.ts })) });
           },
           addAccount: async () => jsonSafe(await addAccount()),
+          codexLogin: async (input) => jsonSafe(await codexLoginFor(input?.account || input?.id || "")),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
           setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
         });
