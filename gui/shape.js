@@ -161,8 +161,13 @@ function binsOf(series, win, timeMode, cols) {
 // The identity whose quota drives the top-of-tab blocks and header ring: the live
 // Codex login when it has quota data, otherwise the first identity that does.
 function quotaSource(accounts) {
+  // The top 5-hour / Weekly blocks always follow the active account (with a
+  // placeholder when its quota is not known yet), then the live login, then any
+  // identity that has quota data.
+  const active = accounts.find((a) => a.active);
+  if (active) return active;
   const withQuota = accounts.filter((a) => a.windows.length > 0);
-  return withQuota.find((a) => a.active) || withQuota.find((a) => a.primary) || withQuota[0] || null;
+  return withQuota.find((a) => a.primary) || withQuota[0] || accounts.find((a) => a.primary) || accounts[0] || null;
 }
 
 // Header hero: like Prism's plan-quota ring, lead with the highest quota window
