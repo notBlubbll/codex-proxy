@@ -155,21 +155,33 @@ function accountHelp(a) {
   return bits.join(" · ");
 }
 
-// A Prism-style usage bar row: clock icon, window label, threshold-coloured
-// progress bar (text-muted → status-warning at 80% → status-danger at 100%),
-// percentage and reset countdown.
-function usageBarRow(a, w, barW, innerW) {
-  const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
-  const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
-  const resetText = w.resetSec > 0 ? `resets ${fmt.fmtCountdown(w.resetSec)}` : "";
-  const help = `${a.label} · ${w.label} quota: ${fmt.fmtPct(pct)} used${resetText ? ` · ${resetText}` : ""}`;
-  return ui.row({ key: `quota-${a.id}-${w.id}`, w: "full", h: 26, px: 12, gap: 8, align: "center", help }, [
-    ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
-    ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
-    miniBar(barW, Math.round((pct / 100) * barW), fill),
-    rText(fmt.fmtPct(pct), 40, { ...LINE_MED, tabular: true, color: "text-chrome", noWrap: true }),
-    rText(resetText || "—", innerW >= 380 ? 92 : 76, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
-  ]);
+// Two Prism-style usage blocks at the top of the tab (above "Tokens by model"),
+// one for the 5-hour quota window and one for the weekly window of the live
+// Codex identity. Threshold colours: text-muted → status-warning at 80% →
+// status-danger at 100%.
+function buildQuotaBlocks(env, view, pal, v, innerW) {
+  if (!v.quotaBlocks || v.quotaBlocks.length === 0) return null;
+  const blockW = Math.max(96, Math.floor((innerW - 6) / 2) - 20);
+  const blocks = v.quotaBlocks.map((w) => {
+    const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
+    const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
+    const resetText = w.resetSec > 0 ? `resets in ${fmt.fmtCountdown(w.resetSec)}` : "quota window";
+    const sub = [w.account || null, resetText].filter(Boolean).join(" · ");
+    const help = `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}`;
+    return ui.col(
+      { key: `quota-block-${w.id}`, grow: 1, minW: 0, gap: 5, px: 10, py: 8, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help },
+      [
+        ui.row({ w: "full", gap: 6, align: "center" }, [
+          ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
+          ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
+          ui.text(fmt.fmtPct(pct), { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
+        ]),
+        miniBar(blockW, Math.round((pct / 100) * blockW), fill),
+        ui.text(sub, { ...TINY, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+      ],
+    );
+  });
+  return ui.row({ key: "quota-blocks", w: "full", gap: 6, align: "start" }, blocks);
 }
 
 function buildAccounts(env, view, pal, v, innerW) {
@@ -179,14 +191,14 @@ function buildAccounts(env, view, pal, v, innerW) {
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
     ]));
   } else {
-    const barW = barWidth(innerW);
     v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
       const tag = a.primary ? "live" : a.cached ? "cached" : (a.source || "file");
-      const sub = [a.plan ? a.plan : null, tag].filter(Boolean).join(" · ");
+      const quotaText = a.windows.map((w) => `${w.label} ${fmt.fmtPct(w.pct)}`).join(" · ");
+      const sub = [a.plan ? a.plan : null, tag, quotaText || null].filter(Boolean).join(" · ");
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
-      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 30, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
+      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 34, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
         ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
         ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
           ui.text(a.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
@@ -194,14 +206,6 @@ function buildAccounts(env, view, pal, v, innerW) {
         ]),
         rText(accountStatus(a), 92, { ...MICRO, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
       ]));
-      if (!a.windows.length) {
-        rows.push(ui.row({ key: `quota-none-${a.id}`, w: "full", h: 24, px: 12, gap: 8, align: "center", help: "Codex reports 5-hour and weekly quota usage on each response." }, [
-          ui.icon("clock", { size: 13, color: "icon-weak" }),
-          ui.text("Quota appears after the first request on this identity.", { ...MICRO, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
-        ]));
-      } else {
-        for (const w of a.windows) rows.push(usageBarRow(a, w, barW, innerW));
-      }
     });
   }
   return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
@@ -223,4 +227,4 @@ function buildErrors(env, view, pal, v, innerW) {
   return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
 }
 
-module.exports = { buildModels, buildAccounts, buildErrors };
+module.exports = { buildModels, buildQuotaBlocks, buildAccounts, buildErrors };

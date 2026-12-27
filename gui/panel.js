@@ -91,6 +91,9 @@ function body(env, view, pal, v, innerW, padX) {
 
   const total = v.totals.input + v.totals.output;
   const parts = [header(env, view, v), rail(env, pal, v)];
+  // 5-hour and weekly quota usage blocks sit at the top, right above "Tokens by model".
+  const quotaBlocks = ledger.buildQuotaBlocks(env, view, pal, v, innerW);
+  if (quotaBlocks) parts.push(quotaBlocks);
   if (v.rows.length === 0) {
     parts.push(statusCard(view, "codex-empty", "No requests in this window", "Usage appears here as soon as a request goes through the proxy.", null));
   } else {

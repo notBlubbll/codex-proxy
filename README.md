@@ -127,18 +127,20 @@ The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Co
   and the estimated API-equivalent cost (or tokens, requests, cache-hit % and cost when no quota is
   known yet), with `Today` (UTC midnight),
   `24h`, `7d`, `30d` and `All` switches.
+- **5-hour + Weekly usage blocks** — two separate Prism-style blocks at the top, right above "Tokens by
+  model", for the live Codex identity (or the first identity with quota data): clock icon, window
+  label, percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
+  `status-danger` at 100%), and the account label + reset countdown.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
 - **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total labels.
 - **Models** — per-model ledger rows: share bar, token count, share %, expandable details (requests,
   API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a "Switch this session to
   …" action that calls `Composer.SetModel("codex", modelID)`.
-- **Accounts** — cached identities and the live Codex login: label, plan, source tag and status (live
-  sessions, cooling countdown, login needed), followed by **Prism-style usage bars** for both Codex
-  quota windows (5-hour and weekly): clock icon, window label, threshold-coloured progress bar
-  (`text-muted` → `status-warning` at 80% → `status-danger` at 100%), percentage and reset countdown.
-  Window labels follow `x-codex-primary/secondary-window-minutes` when upstream sends them. Accounts is
-  the last section of the tab (after Recent errors), like the Keys section on coralbricks-proxy.
+- **Accounts** — cached identities and the live Codex login at the bottom of the tab (after Recent
+  errors, like the Keys section on coralbricks-proxy): label, plan, source tag, compact quota summary
+  (`5-hour 4% · Weekly 1%`; window labels follow `x-codex-primary/secondary-window-minutes` when
+  upstream sends them) and status (live sessions, cooling countdown, login needed).
 - **Recent errors** — the newest upstream failures recorded by `/status`.
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the

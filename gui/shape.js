@@ -155,12 +155,17 @@ function binsOf(series, win, timeMode, cols) {
   return out;
 }
 
+// The identity whose quota drives the top-of-tab blocks and header ring: the live
+// Codex login when it has quota data, otherwise the first identity that does.
+function quotaSource(accounts) {
+  const withQuota = accounts.filter((a) => a.windows.length > 0);
+  return withQuota.find((a) => a.primary) || withQuota[0] || null;
+}
+
 // Header hero: like Prism's plan-quota ring, lead with the highest quota window
 // of the live Codex login (or the first identity that has quota data).
-function heroOf(totals, accounts) {
+function heroOf(totals, pick) {
   const hero = { pct: null, window: null, label: null, resetSec: 0, text: fmtTokens(totals.input + totals.output), requests: totals.requests, cachePct: totals.cachedPct };
-  const withQuota = accounts.filter((a) => a.windows.length > 0);
-  const pick = withQuota.find((a) => a.primary) || withQuota[0];
   if (pick) {
     for (const w of pick.windows) {
       if (hero.pct == null || w.pct > hero.pct) {
@@ -221,16 +226,20 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
 
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);
+  const pick = quotaSource(accounts);
+  const quotaBlocks = pick ? pick.windows.map((w) => ({ ...w, account: pick.label, primary: pick.primary })) : [];
   return {
     win,
     now: num(now),
     totals,
-    hero: heroOf(totals, accounts),
+    hero: heroOf(totals, pick),
     rail,
     tileItems,
     rows,
     bins,
     seriesWindow: bins.window,
+    quotaBlocks,
+    quotaAccount: pick ? pick.label : null,
     accounts,
     errors: errorRows(status),
   };

@@ -1259,6 +1259,15 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.hero.window, "week");
     assert.equal(v.hero.label, "Weekly");
     assert.ok(v.hero.resetSec > 86000);
+    // the 5-hour and weekly windows are exposed as their own top-of-tab blocks
+    assert.equal(v.quotaBlocks.length, 2);
+    assert.equal(v.quotaBlocks[0].id, "fiveHour");
+    assert.equal(v.quotaBlocks[0].label, "5-hour");
+    assert.equal(v.quotaBlocks[0].pct, 12);
+    assert.equal(v.quotaBlocks[1].id, "week");
+    assert.equal(v.quotaBlocks[1].label, "Weekly");
+    assert.equal(v.quotaBlocks[1].pct, 44);
+    assert.equal(v.quotaBlocks[1].account, "alice@example.com");
     // window labels follow the upstream window-minutes headers when present
     const custom = shape.buildView({ usage, status: { accounts: [{ id: "x", label: "x", primary: true, quota: { primaryUsedPercent: 5, primaryWindowMinutes: 300, secondaryUsedPercent: 60, secondaryWindowMinutes: 10080 } }] }, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
     assert.deepEqual(custom.accounts[0].windows.map((w) => w.label), ["5-hour", "Weekly"]);
@@ -1276,12 +1285,16 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       const out = panel.render(envFor({}, width !== 600), view, { width, active: true });
       assert.ok(out && out.kind === "col");
     }
-    // Accounts stays the last section of the tab (after Recent errors), like Keys on coralbricks-proxy
+    // Top: 5-hour + Weekly blocks above "Tokens by model"; bottom: Accounts last after Recent errors
     const rendered = JSON.stringify(panel.render(envFor({}, true), view, { width: 440, active: true }));
+    const iQuota = rendered.indexOf('"quota-blocks"');
+    const iTiles = rendered.indexOf('"sec-tiles"');
     const iModels = rendered.indexOf('"sec-models"');
     const iErrors = rendered.indexOf('"sec-errors"');
     const iAccounts = rendered.indexOf('"sec-accounts"');
+    assert.ok(iQuota > 0 && iTiles > iQuota, `quota blocks must sit above Tokens by model: quota=${iQuota} tiles=${iTiles}`);
     assert.ok(iModels > 0 && iErrors > iModels && iAccounts > iErrors, `section order models=${iModels} errors=${iErrors} accounts=${iAccounts}`);
+    assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
     assert.ok(rendered.includes("$1.23 est."), "header cost");
     // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
