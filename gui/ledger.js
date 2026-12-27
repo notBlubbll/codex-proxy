@@ -155,6 +155,23 @@ function accountHelp(a) {
   return bits.join(" · ");
 }
 
+// A Prism-style usage bar row: clock icon, window label, threshold-coloured
+// progress bar (text-muted → status-warning at 80% → status-danger at 100%),
+// percentage and reset countdown.
+function usageBarRow(a, w, barW, innerW) {
+  const pct = Math.max(0, Math.min(100, Number(w.pct) || 0));
+  const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
+  const resetText = w.resetSec > 0 ? `resets ${fmt.fmtCountdown(w.resetSec)}` : "";
+  const help = `${a.label} · ${w.label} quota: ${fmt.fmtPct(pct)} used${resetText ? ` · ${resetText}` : ""}`;
+  return ui.row({ key: `quota-${a.id}-${w.id}`, w: "full", h: 26, px: 12, gap: 8, align: "center", help }, [
+    ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
+    ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
+    miniBar(barW, Math.round((pct / 100) * barW), fill),
+    rText(fmt.fmtPct(pct), 40, { ...LINE_MED, tabular: true, color: "text-chrome", noWrap: true }),
+    rText(resetText || "—", innerW >= 380 ? 92 : 76, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
+  ]);
+}
+
 function buildAccounts(env, view, pal, v, innerW) {
   const rows = [];
   if (!v.accounts.length) {
@@ -162,26 +179,30 @@ function buildAccounts(env, view, pal, v, innerW) {
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
     ]));
   } else {
-    const barW = Math.max(44, Math.min(96, Math.round(innerW * 0.18)));
-    const cat = pal.family("gpt");
-    for (const a of v.accounts) {
+    const barW = barWidth(innerW);
+    v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
       const tag = a.primary ? "live" : a.cached ? "cached" : (a.source || "file");
       const sub = [a.plan ? a.plan : null, tag].filter(Boolean).join(" · ");
-      const pct = a.primaryUsed != null ? `${Math.round(a.primaryUsed)}%` : "—";
-      const fw = a.primaryUsed != null ? Math.round((Math.max(0, Math.min(100, a.primaryUsed)) / 100) * barW) : 0;
-      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 34, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
+      if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
+      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 30, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
         ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
         ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
           ui.text(a.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
           ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
         ]),
-        miniBar(barW, fw, cat.dotHex, bad ? 0.35 : 0.85),
-        rText(pct, 36, { ...MICRO, tabular: true, color: bad ? "text-faint" : "text-muted", noWrap: true }),
-        rText(accountStatus(a), 84, { ...TINY, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
+        rText(accountStatus(a), 92, { ...MICRO, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
       ]));
-    }
+      if (!a.windows.length) {
+        rows.push(ui.row({ key: `quota-none-${a.id}`, w: "full", h: 24, px: 12, gap: 8, align: "center", help: "Codex reports 5-hour and weekly quota usage on each response." }, [
+          ui.icon("clock", { size: 13, color: "icon-weak" }),
+          ui.text("Quota appears after the first request on this identity.", { ...MICRO, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+        ]));
+      } else {
+        for (const w of a.windows) rows.push(usageBarRow(a, w, barW, innerW));
+      }
+    });
   }
   return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
 }

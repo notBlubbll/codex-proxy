@@ -1188,6 +1188,23 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.accounts.length, 2);
     assert.equal(v.accounts[0].primaryUsed, 12);
     assert.equal(v.accounts[1].cached, true);
+    // Prism-style quota usage bars: both Codex windows become bar rows with reset countdowns
+    assert.equal(v.accounts[0].windows.length, 2);
+    assert.equal(v.accounts[0].windows[0].label, "5-hour");
+    assert.equal(v.accounts[0].windows[0].pct, 12);
+    assert.ok(v.accounts[0].windows[0].resetSec > 3500 && v.accounts[0].windows[0].resetSec <= 3600);
+    assert.equal(v.accounts[0].windows[1].label, "Weekly");
+    assert.equal(v.accounts[0].windows[1].pct, 44);
+    assert.equal(v.accounts[1].windows[0].pct, 100);
+    // header hero follows the live login's highest quota window (Prism ring)
+    assert.equal(v.hero.pct, 44);
+    assert.equal(v.hero.window, "week");
+    assert.equal(v.hero.label, "Weekly");
+    assert.ok(v.hero.resetSec > 86000);
+    // window labels follow the upstream window-minutes headers when present
+    const custom = shape.buildView({ usage, status: { accounts: [{ id: "x", label: "x", primary: true, quota: { primaryUsedPercent: 5, primaryWindowMinutes: 300, secondaryUsedPercent: 60, secondaryWindowMinutes: 10080 } }] }, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
+    assert.deepEqual(custom.accounts[0].windows.map((w) => w.label), ["5-hour", "Weekly"]);
+    assert.equal(custom.hero.pct, 60);
     assert.equal(v.errors.length, 1);
     assert.equal(v.bins.available, true);
     assert.equal(v.bins.list.length, 36);

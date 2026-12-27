@@ -26,13 +26,45 @@ function statOf(value) {
 
 const STRIP_LABELS = { "24u": "Midnight", "24h": "24h ago", "7d": "7d ago", "30d": "30d ago" };
 
-// Codex identities from /status: label, plan, source kind, quota, cooldown.
-function accountRows(status) {
+function quotaWindowLabel(minutes, fallback) {
+  const m = num(minutes);
+  if (m === 300) return "5-hour";
+  if (m === 10080) return "Weekly";
+  if (m === 60) return "This minute";
+  if (m > 0) return m % 1440 === 0 ? `${m / 1440}-day window` : m % 60 === 0 ? `${m / 60}-hour window` : `${m}-minute window`;
+  return fallback;
+}
+
+// Codex identities from /status: label, plan, source kind, quota windows, cooldown.
+// Each quota window becomes a Prism-style usage bar row in the Accounts section.
+function accountRows(status, now) {
   const list = status && Array.isArray(status.accounts) ? status.accounts : [];
+  const at = num(now) || Date.now();
   return list.map((a) => {
     const q = (a && a.quota) || {};
     const primary = q.primaryUsedPercent != null ? num(q.primaryUsedPercent) : null;
     const secondary = q.secondaryUsedPercent != null ? num(q.secondaryUsedPercent) : null;
+    const primaryResetAt = q.primaryResetAt != null ? num(q.primaryResetAt) : 0;
+    const secondaryResetAt = q.secondaryResetAt != null ? num(q.secondaryResetAt) : 0;
+    const windows = [];
+    if (primary != null) {
+      windows.push({
+        id: "fiveHour",
+        label: quotaWindowLabel(q.primaryWindowMinutes, "5-hour"),
+        pct: primary,
+        resetAt: primaryResetAt,
+        resetSec: primaryResetAt > 0 ? Math.max(0, Math.round((primaryResetAt - at) / 1000)) : 0,
+      });
+    }
+    if (secondary != null) {
+      windows.push({
+        id: "week",
+        label: quotaWindowLabel(q.secondaryWindowMinutes, "Weekly"),
+        pct: secondary,
+        resetAt: secondaryResetAt,
+        resetSec: secondaryResetAt > 0 ? Math.max(0, Math.round((secondaryResetAt - at) / 1000)) : 0,
+      });
+    }
     return {
       id: String((a && a.id) || ""),
       label: String((a && a.label) || (a && a.id) || "account"),
@@ -49,10 +81,11 @@ function accountRows(status) {
       liveSessions: num(a && a.liveSessions),
       primaryUsed: primary,
       secondaryUsed: secondary,
-      primaryResetAt: q.primaryResetAt != null ? num(q.primaryResetAt) : 0,
-      secondaryResetAt: q.secondaryResetAt != null ? num(q.secondaryResetAt) : 0,
+      primaryResetAt,
+      secondaryResetAt,
       activeLimit: q.activeLimit || "",
       quotaUpdatedAt: q.updatedAt != null ? num(q.updatedAt) : 0,
+      windows,
     };
   });
 }
@@ -121,8 +154,23 @@ function binsOf(series, win, timeMode, cols) {
   return out;
 }
 
-function heroOf(totals) {
-  return { pct: null, window: null, field: null, text: fmtTokens(totals.input + totals.output), requests: totals.requests, cachePct: totals.cachedPct };
+// Header hero: like Prism's plan-quota ring, lead with the highest quota window
+// of the live Codex login (or the first identity that has quota data).
+function heroOf(totals, accounts) {
+  const hero = { pct: null, window: null, label: null, resetSec: 0, text: fmtTokens(totals.input + totals.output), requests: totals.requests, cachePct: totals.cachedPct };
+  const withQuota = accounts.filter((a) => a.windows.length > 0);
+  const pick = withQuota.find((a) => a.primary) || withQuota[0];
+  if (pick) {
+    for (const w of pick.windows) {
+      if (hero.pct == null || w.pct > hero.pct) {
+        hero.pct = w.pct;
+        hero.window = w.id;
+        hero.label = w.label;
+        hero.resetSec = w.resetSec;
+      }
+    }
+  }
+  return hero;
 }
 
 function buildView({ usage, status, series, win = "24h", timeMode = "tokens", cols = 36, now = Date.now() } = {}) {
@@ -170,17 +218,18 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
   if (rest > 0) tileItems.push({ id: "__other", label: "Other models", family: "other", value: rest, share: sum > 0 ? rest / sum : 0 });
 
   const bins = binsOf(series, win, timeMode, cols);
+  const accounts = accountRows(status, now);
   return {
     win,
     now: num(now),
     totals,
-    hero: heroOf(totals),
+    hero: heroOf(totals, accounts),
     rail,
     tileItems,
     rows,
     bins,
     seriesWindow: bins.window,
-    accounts: accountRows(status),
+    accounts,
     errors: errorRows(status),
   };
 }

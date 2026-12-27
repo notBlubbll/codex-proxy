@@ -745,9 +745,13 @@ function captureQuota(acc, headers) {
   const sReset = num("x-codex-secondary-reset-at");
   const pResetAfter = num("x-codex-primary-reset-after-seconds");
   const sResetAfter = num("x-codex-secondary-reset-after-seconds");
+  const pWindow = num("x-codex-primary-window-minutes");
+  const sWindow = num("x-codex-secondary-window-minutes");
   const now = Date.now();
   if (pUsed !== undefined) q.primaryUsedPercent = pUsed;
   if (sUsed !== undefined) q.secondaryUsedPercent = sUsed;
+  if (pWindow !== undefined) q.primaryWindowMinutes = pWindow;
+  if (sWindow !== undefined) q.secondaryWindowMinutes = sWindow;
   if (pReset !== undefined) q.primaryResetAt = pReset > 10_000_000_000 ? pReset : pReset * 1000;
   else if (pResetAfter !== undefined) q.primaryResetAt = now + pResetAfter * 1000;
   if (sReset !== undefined) q.secondaryResetAt = sReset > 10_000_000_000 ? sReset : sReset * 1000;
@@ -824,8 +828,10 @@ function accountSummary(acc) {
     quota: acc.quota ? {
       primaryUsedPercent: q.primaryUsedPercent ?? null,
       primaryResetAt: q.primaryResetAt ?? null,
+      primaryWindowMinutes: q.primaryWindowMinutes ?? null,
       secondaryUsedPercent: q.secondaryUsedPercent ?? null,
       secondaryResetAt: q.secondaryResetAt ?? null,
+      secondaryWindowMinutes: q.secondaryWindowMinutes ?? null,
       activeLimit: q.activeLimit ?? null,
       creditsBalance: q.creditsBalance ?? null,
       updatedAt: q.updatedAt ?? null,

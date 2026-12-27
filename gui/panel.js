@@ -15,14 +15,25 @@ const WINDOWS = ["24u", "24h", "7d", "30d", "all"];
 
 function header(env, view, v) {
   const state = env.state;
+  const hero = v.hero;
   const total = v.totals.input + v.totals.output;
   const requests = Math.round(v.totals.requests);
-  const left = ui.row({ align: "center", gap: 0, shrink: true, minW: 0, help: "Tokens sent and received in this window." }, compact([
-    ui.text(`${fmt.fmtTokens(total)} tokens`, { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
+  const hasPct = hero.pct != null;
+  const heroHelp = hasPct
+    ? `${fmt.fmtPct(Math.min(100, hero.pct))} of your ${hero.label || "plan"} quota used${hero.resetSec > 0 ? ` (resets in ${fmt.fmtCountdown(hero.resetSec)})` : ""}.`
+    : "Tokens sent and received in this window. The proxy reports no plan quota yet.";
+  // With a quota percentage the ring leads, like Prism's plan-quota header;
+  // without one the token count leads and the request count takes its slot.
+  const headline = hasPct ? fmt.fmtPct(Math.min(100, hero.pct)) : `${fmt.fmtTokens(total)} tokens`;
+  const second = hasPct ? `${fmt.fmtTokens(total)} tokens` : `${requests} request${requests === 1 ? "" : "s"}`;
+  const left = ui.row({ align: "center", gap: 0, shrink: true, minW: 0, help: heroHelp }, compact([
+    hasPct && ui.progressCircle({ appearance: "indicator", size: 16, strokeWidth: 2, percentage: Math.max(0, Math.min(100, hero.pct)), overlay: "surface-press" }),
+    hasPct && gap(7),
+    ui.text(headline, { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
     gap(7),
     inlineDot(),
     gap(7),
-    ui.text(`${requests} request${requests === 1 ? "" : "s"}`, { ...LINE, tabular: true, color: "text-muted", noWrap: true }),
+    ui.text(second, { ...LINE, tabular: true, color: "text-muted", noWrap: true }),
     gap(7),
     inlineDot(),
     gap(7),

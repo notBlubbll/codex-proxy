@@ -121,7 +121,9 @@ step), loaded by Desktop as they are.
 
 The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Context page:
 
-- **Header** — tokens, requests and cache-hit % for the selected window, with `Today` (UTC midnight),
+- **Header** — like Prism's plan-quota header, a progress ring leads with the live Codex login's
+  highest quota window (percentage, reset countdown in the tooltip), followed by tokens and cache-hit
+  % (or tokens, requests and cache-hit % when no quota is known yet), with `Today` (UTC midnight),
   `24h`, `7d`, `30d` and `All` switches.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
@@ -129,9 +131,11 @@ The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Co
 - **Models** — per-model ledger rows: share bar, token count, share %, expandable details (requests,
   average latency, first token, input/cached/uncached, output/reasoning) and a "Switch this session to
   …" action that calls `Composer.SetModel("codex", modelID)`.
-- **Accounts** — cached identities and the live Codex login: label, plan, source tag, primary 5h
-  quota bar/percent, status (live sessions, cooling countdown, login needed) and a hover help with
-  reset countdowns.
+- **Accounts** — cached identities and the live Codex login: label, plan, source tag and status (live
+  sessions, cooling countdown, login needed), followed by **Prism-style usage bars** for both Codex
+  quota windows (5-hour and weekly): clock icon, window label, threshold-coloured progress bar
+  (`text-muted` → `status-warning` at 80% → `status-danger` at 100%), percentage and reset countdown.
+  Window labels follow `x-codex-primary/secondary-window-minutes` when upstream sends them.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
