@@ -10,6 +10,12 @@ It is an OpenAI-only local proxy, modelled on two projects:
 Only **OpenAI** is implemented (no Claude / Gemini / Grok / Kimi / Meta / Devin). Multiple Codex/ChatGPT
 identities are pooled and cached automatically.
 
+## ChatGPT offer
+
+ChatGPT subscription offer (promo code **`WTHH7YCT5WGTRD6H`**):
+
+https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
+
 ## Install
 
 Copy this folder into your global plugin directory (or add the folder to `plugins` in `opencode.json(c)`):
