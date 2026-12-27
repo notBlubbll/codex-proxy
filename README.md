@@ -12,7 +12,8 @@ identities are pooled and cached automatically.
 
 ## ChatGPT offer
 
-ChatGPT subscription offer (promo code **`WTHH7YCT5WGTRD6H`**):
+**1 month free — no payment required:** get the **$20 Business plan free for 1 seat** (1 month free
+without having to pay anything) with promo code **`WTHH7YCT5WGTRD6H`**:
 
 https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
