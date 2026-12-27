@@ -1267,7 +1267,11 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.quotaBlocks[1].id, "week");
     assert.equal(v.quotaBlocks[1].label, "Weekly");
     assert.equal(v.quotaBlocks[1].pct, 44);
-    assert.equal(v.quotaBlocks[1].account, "alice@example.com");
+    // blocks use neutral labels (acc1, …), never the account email
+    assert.equal(v.quotaBlocks[0].account, "acc1");
+    assert.equal(v.quotaBlocks[1].account, "acc1");
+    assert.equal(v.quotaAccount, "acc1");
+    assert.ok(!JSON.stringify(v.quotaBlocks).includes("@"));
     // window labels follow the upstream window-minutes headers when present
     const custom = shape.buildView({ usage, status: { accounts: [{ id: "x", label: "x", primary: true, quota: { primaryUsedPercent: 5, primaryWindowMinutes: 300, secondaryUsedPercent: 60, secondaryWindowMinutes: 10080 } }] }, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
     assert.deepEqual(custom.accounts[0].windows.map((w) => w.label), ["5-hour", "Weekly"]);

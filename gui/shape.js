@@ -40,7 +40,7 @@ function quotaWindowLabel(minutes, fallback) {
 function accountRows(status, now) {
   const list = status && Array.isArray(status.accounts) ? status.accounts : [];
   const at = num(now) || Date.now();
-  return list.map((a) => {
+  return list.map((a, index) => {
     const q = (a && a.quota) || {};
     const primary = q.primaryUsedPercent != null ? num(q.primaryUsedPercent) : null;
     const secondary = q.secondaryUsedPercent != null ? num(q.secondaryUsedPercent) : null;
@@ -67,6 +67,7 @@ function accountRows(status, now) {
     }
     return {
       id: String((a && a.id) || ""),
+      ordinal: index + 1,
       label: String((a && a.label) || (a && a.id) || "account"),
       plan: (a && a.plan) || q.planType || "",
       source: String((a && a.source) || ""),
@@ -227,7 +228,8 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);
   const pick = quotaSource(accounts);
-  const quotaBlocks = pick ? pick.windows.map((w) => ({ ...w, account: pick.label, primary: pick.primary })) : [];
+  // Top blocks show a neutral identity label (acc1, acc2, …), never the account email.
+  const quotaBlocks = pick ? pick.windows.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
   return {
     win,
     now: num(now),
@@ -239,7 +241,7 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
     bins,
     seriesWindow: bins.window,
     quotaBlocks,
-    quotaAccount: pick ? pick.label : null,
+    quotaAccount: pick ? `acc${pick.ordinal}` : null,
     accounts,
     errors: errorRows(status),
   };
