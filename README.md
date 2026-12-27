@@ -1,14 +1,21 @@
 # codex-proxy
 
-An **OpenCode V2 plugin** that lets OpenCode use your **ChatGPT / Codex subscription** models.
+Use your **ChatGPT / Codex subscription** inside **OpenCode** — no OpenAI API key needed.
 
-It is an OpenAI-only local proxy, modelled on two projects:
+codex-proxy is an OpenCode V2 plugin. It runs a small local OpenAI-compatible proxy (default
+`http://127.0.0.1:17340`), reuses the ChatGPT login that **Codex** already stores on your computer,
+keeps that login fresh, and registers a **`codex`** provider in OpenCode with the live Codex model
+catalog and its reasoning variants. It also adds a **Codex** usage dashboard to OpenCode Desktop.
 
-- **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** — its OpenAI side is the Codex OAuth account pool: `~/.codex/auth.json` / CLIProxyAPI auth files, OAuth token refresh at `https://auth.openai.com/oauth/token`, the Codex dialect (`https://chatgpt.com/backend-api/codex/responses`, `Originator: codex-tui`, `ChatGPT-Account-ID`, `Session-Id`, `X-Codex-Routing-Hint`) and Responses-body normalisation (`store:false`, `stream:true`, `include: reasoning.encrypted_content`, role `system`→`developer`, …).
-- **[coralbricks-proxy](https://github.com/notBlubbll/coralbricks-proxy)** — the OpenCode V2 plugin shape: a server started from `setup(ctx)` on every plugin load, a loopback HTTP proxy, per-session account pinning, pre-commit buffered SSE validation/retries, usage accounting, the **Codex Desktop usage dashboard** (`gui/`, contract 1.15) and the panel RPC.
+It is OpenAI-only and modelled on two projects:
 
-Only **OpenAI** is implemented (no Claude / Gemini / Grok / Kimi / Meta / Devin). Multiple Codex/ChatGPT
-identities are pooled and cached automatically.
+- **[CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)** — its OpenAI side is the Codex OAuth
+  account pool: `~/.codex/auth.json` / CLIProxyAPI auth files, token refresh, the Codex backend
+  (`https://chatgpt.com/backend-api/codex/responses`, `Originator: codex-tui`, `ChatGPT-Account-ID`,
+  `Session-Id`, `X-Codex-Routing-Hint`) and Responses body normalisation.
+- **[coralbricks-proxy](https://github.com/notBlubbll/coralbricks-proxy)** — the OpenCode V2 plugin
+  shape: local proxy started from `setup(ctx)`, per-session pinning, buffered SSE retries, usage and
+  cost accounting, the Desktop panel (`gui/`, contract 1.15) and its RPC surface.
 
 ## ChatGPT offer
 
@@ -17,149 +24,191 @@ without having to pay anything) with promo code **`WTHH7YCT5WGTRD6H`**:
 
 https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
-## Install
+## Quick start
 
-Copy this folder into your global plugin directory (or add the folder to `plugins` in `opencode.json(c)`):
+**1. Install Codex and sign in once (per ChatGPT account).** Codex is the only thing that talks to
+OpenAI; codex-proxy reuses its login.
+
+- **ChatGPT desktop app (includes Codex):** download and install it from
+  **https://chatgpt.com/download/** (Windows, macOS, Linux), start the app, sign in with your ChatGPT
+  account and open **Codex**.
+- **or Codex CLI:** install from **https://github.com/openai/codex** (e.g.
+  `npm install -g @openai/codex`), then run `codex login` once and approve the browser sign-in
+  (`codex login --device-auth` if you have no browser handy). Check with `codex login status` — it
+  should say `Logged in using ChatGPT`.
+
+Either way, Codex saves the login in **`~/.codex/auth.json`**. That file is all codex-proxy needs.
+
+**2. Install this plugin.** Copy this folder to `~/.config/opencode/plugins/codex-proxy/` (or add the
+folder to `plugins` in `opencode.json(c)`):
 
 ```
 ~/.config/opencode/plugins/codex-proxy/
   index.js              # server: Codex proxy, identity pool/cache, token refresh, usage, RPC
   package.json          # exports ./gui-experimental -> gui/plugin.toml
   gui/                  # Desktop dashboard: the "Codex" side panel (plugin.toml format)
-  opencode.codex.json   # manual provider block (only needed if auto-registration is disabled)
+  opencode.codex.json   # manual provider block (only if auto-registration is disabled)
   accounts/             # created on demand: cached Codex identities (tokens, git-ignored)
   README.md
 ```
 
-OpenCode discovers folders in `~/.config/opencode/plugins/` automatically. The plugin:
+OpenCode discovers folders in `~/.config/opencode/plugins/` automatically. The plugin starts the proxy
+on `http://127.0.0.1:17340`, reads your Codex login, and registers the **`codex`** provider through
+`ctx.provider.transform`. No API key is needed in `opencode.json`. If `@opencode/plugin` is unavailable
+or `CODEX_PROXY_NO_REGISTER=1` is set, merge `opencode.codex.json` into your config instead.
 
-1. starts the proxy on `http://127.0.0.1:17340` (hardcoded default; override with `CODEX_PROXY_PORT`),
-2. reads your existing Codex login from `~/.codex/auth.json` (`codex login` / Codex Desktop), and
-3. registers the OpenCode provider **`codex`** through `ctx.provider.transform` with the live Codex model catalog and its reasoning variants.
-
-No API key is needed in `opencode.json`. If `@opencode/plugin` is unavailable or `CODEX_PROXY_NO_REGISTER=1` is set, merge `opencode.codex.json` into your config instead.
-
-### Use
+**3. Use it.**
 
 ```
 opencode run -m codex/gpt-5.6-luna "hello"
 ```
 
-Or pick `Codex (ChatGPT) → GPT-…` in the model picker. Reasoning variants come from the model's `supported_reasoning_levels` (e.g. `low`/`medium`/`high`/`xhigh`/`max`/`ultra`). OpenCode only accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` as `reasoningEffort` values (sending `ultra` raises `invalid_value: Invalid value: 'ultra'`), so on models that support Codex's `ultra` tier the plain `max` variant is folded into **`ultra`** — the OpenCode UI shows **Ultra** as the top effort and the request is translated to the valid wire value `reasoningEffort: "max"`. Codex's `persistent` tier stays a separate selectable variant id, also sent as `"max"`.
+Or pick **Codex (ChatGPT) → GPT-…** in the model picker. Reasoning variants come from the model's
+`supported_reasoning_levels` (`low`/`medium`/`high`/`xhigh`/`max`/`ultra`/`persistent`). OpenCode only
+accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max` as `reasoningEffort` values (sending
+`ultra` raises `invalid_value`), so on models that support Codex's `ultra` tier the plain `max` variant
+is folded into **`ultra`** — the UI shows **Ultra** as the top effort and the request is translated to
+the valid wire value `reasoningEffort: "max"`. `persistent` stays a separate selectable variant id,
+also sent as `"max"`.
 
-> **Model availability is decided by OpenAI for your account.** The catalog endpoint lists
-> every Codex model, but some are rejected for a given plan with
-> `400 model_not_found: "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT
-> account."` (observed on a `team` plan: `gpt-5.6-luna` and `gpt-5.6-sol` worked, `gpt-6.x` were
-> rejected). The proxy forwards that error unchanged; use a model your plan serves.
+> **Model availability is decided by OpenAI for your account.** The catalog endpoint lists every Codex
+> model, but some are rejected for a given plan with `400 model_not_found: "The 'gpt-6.3-astra' model is
+> not supported when using Codex with a ChatGPT account."` (observed on a `team` plan: `gpt-5.6-luna`
+> and `gpt-5.6-sol` worked, `gpt-6.x` were rejected). The proxy forwards that error unchanged; use a
+> model your plan serves.
 
-## Credentials
+## How credentials are read
 
-The proxy owns the credential; whatever `Authorization` header OpenCode sends is ignored.
+**Where the login lives.** Codex (desktop app or CLI) stores its ChatGPT login in
+`~/.codex/auth.json` (`CODEX_HOME` overrides the folder). The file looks like:
 
-Account sources, in priority order (first file for a given OpenAI account wins):
+```json
+{
+  "auth_mode": "chatgpt",
+  "tokens": {
+    "access_token": "…",
+    "refresh_token": "…",
+    "id_token": "…",
+    "account_id": "…"
+  },
+  "last_refresh": "…"
+}
+```
 
-1. `~/.codex/auth.json` — the Codex CLI / Codex Desktop login (`auth_mode: "chatgpt"`).
-2. The plugin's managed **identity cache** (`accounts/` next to the state file; `CODEX_PROXY_ACCOUNTS_DIR` overrides).
+**What codex-proxy does.** On startup and before requests it scans that file, reads the tokens, and
+derives the account id, email and plan from the token claims. It ignores whatever `Authorization`
+header OpenCode sends — the proxy owns the credential. No API key or token needs to be copied into
+`opencode.json`.
+
+**Token refresh is automatic.** The proxy reads the access token's expiry. When it is within 2 minutes
+of expiring (or the upstream answers 401), it exchanges the refresh token at
+`https://auth.openai.com/oauth/token` (client id `app_EMoamEEZ73f0CkXaXp7hrann`), single-flights
+concurrent refreshes, and **writes the rotated access/refresh/id tokens back to the source file**
+atomically, so Codex stays signed in too. If Codex already refreshed the file first, the newer token is
+adopted instead. If the refresh token was revoked or reused, that identity is marked `needsLogin` and
+skipped until you sign in again.
+
+**Do you log in once per account? Yes.** Codex keeps **one active ChatGPT account** in
+`~/.codex/auth.json`, so you sign in once for each ChatGPT account you want to use:
+
+- Signing into another account in Codex replaces `auth.json`. codex-proxy notices the new
+  `account_id` and **automatically caches the previous identity** into `accounts/`, so you do not lose
+  it — both identities stay in the pool.
+- You can also cache the current login up front with `POST /accounts {"capture": true}`, or copy an
+  `auth.json` from another PC / Codex home with `POST /accounts {"import": "C:\\path\\to\\auth.json"}`.
+- After that, **no repeated logins**: the proxy refreshes tokens for every cached identity in place.
+  You only sign in again if a refresh token expires/is revoked, or to add a brand-new account.
+
+**Account sources**, in priority order (the first file for a given OpenAI account wins):
+
+1. `~/.codex/auth.json` — the Codex desktop app / CLI login (`auth_mode: "chatgpt"`).
+2. The plugin's managed **identity cache** (`accounts/` next to the state file;
+   `CODEX_PROXY_ACCOUNTS_DIR` overrides).
 3. `CODEX_PROXY_AUTH_DIR` directories, `~/.codex/auths/`, `~/.codex-proxy/accounts/` (`*.json`).
 4. CLIProxyAPI's `~/.cli-proxy-api/codex-*.json` files (same flat schema).
 5. `CODEX_PROXY_AUTH_FILES` — comma/semicolon separated explicit files.
 
-Both the Codex shape (`{ auth_mode, tokens: { access_token, refresh_token, id_token, account_id } }`)
-and the CLIProxyAPI shape (`{ type:"codex", access_token, refresh_token, id_token, account_id, email,
-expired, plan_type }`) are read.
-
-**Token refresh.** Access-token expiry is read from the JWT `exp`. When it is within 2 minutes of
-expiry (or the upstream answers 401), the proxy POSTs `grant_type=refresh_token` with
-`client_id app_EMoamEEZ73f0CkXaXp7hrann` to `https://auth.openai.com/oauth/token`, single-flights
-per account, and **writes the rotated access/refresh/id tokens back to the source file** (atomically,
-preserving unknown fields) so Codex keeps working. Before refreshing it re-reads the file: if Codex
-already refreshed it, the newer token is adopted instead. If the refresh token was reused/revoked,
-that account is marked `needsLogin` and skipped until you log in again (`codex login`).
+Both the Codex shape shown above and the CLIProxyAPI shape (`{ type:"codex", access_token,
+refresh_token, id_token, account_id, email, expired, plan_type }`) are read. Codex API-key mode
+(`auth_mode: "apikey"`) is ignored — only ChatGPT logins are used.
 
 ### Multiple identities (cached accounts)
 
-The plugin keeps a pool of Codex/ChatGPT identities and caches them so you can switch ChatGPT accounts
-in Codex without losing the previous one:
+The plugin keeps a pool of Codex/ChatGPT identities and caches them so switching accounts in Codex
+never loses the previous one:
 
-- **Automatic cache on identity switch.** When `~/.codex/auth.json` changes to a different OpenAI
-  account (new `account_id`), the previous identity is written to `accounts/codex-<label>-<id>.json`
-  (CLIProxyAPI auth-file schema, mode 0600) before the new login is adopted. Both stay pooled.
-- **Capture.** `POST /accounts {"capture": true}` caches every currently loaded identity into
-  `accounts/` immediately — do this before logging into another account in Codex if you want to keep
-  the current one.
-- **Import.** `POST /accounts {"import": "C:\\path\\to\\auth.json"}` (or an array of paths) copies any
-  Codex auth file — e.g. the `~/.codex/auth.json` from another PC or Codex home — into the identity
-  cache. Imported identities are pooled and refreshed like the live login.
-- **Remove.** `POST /accounts {"remove": "acc-…"}` deletes a cached identity file (the live
+- **Automatic cache on identity switch** — when `~/.codex/auth.json` changes to a different
+  `account_id`, the previous identity is written to `accounts/codex-<label>-<id>.json` (CLIProxyAPI
+  schema, mode 0600) before the new login is adopted. Both stay pooled.
+- **Capture** — `POST /accounts {"capture": true}` caches every currently loaded identity into
+  `accounts/` immediately. Do this before logging into another account if you want to keep the current
+  one.
+- **Import** — `POST /accounts {"import": "C:\\path\\to\\auth.json"}` (or an array of paths) copies any
+  Codex auth file into the identity cache.
+- **Remove** — `POST /accounts {"remove": "acc-…"}` deletes a cached identity file (the live
   `~/.codex/auth.json` and external files are never deleted).
-- Cached identities are refreshed and written back in place, exactly like the live login. The
-  dashboard's **Accounts** section lists all identities, their source (`live` / `cached`), plan,
-  5h/weekly quota usage, reset countdowns, cooldown/login state and live sessions.
 
-Every account file in the sources above becomes a pooled account:
+Every identity in the pool is used as follows:
 
-- **One session, one account.** The first request of an OpenCode session (`x-opencode-session-id`)
-  pins it to the usable account with the fewest live sessions (ties: lowest quota usage, then oldest
-  use). Pins persist in `.codex-proxy.json` for 14 days. No round-robin; a turn never flips accounts
-  mid-flight.
-- **Affinity for prompt caching.** `prompt_cache_key` (when not supplied) and the upstream
-  `Session-Id` / `session_id` headers are derived from the OpenCode session, so the same session
-  keeps hitting the same prompt cache (observed ~99% cached input on follow-up turns).
-- **Quota + failover.** `x-codex-primary/secondary-used-percent`, reset times and plan type are
-  captured from upstream response headers and shown in `/status`. A 429 (e.g.
-  `usage_limit_reached`) puts that account on cooldown until `resets_at` / `resets_in_seconds` /
-  `Retry-After` and the request fails over to another usable account; the pin moves too. When no
-  usable account remains the real 429 error is returned.
+- **One session, one identity.** The first request of an OpenCode session
+  (`x-opencode-session-id`) pins it to the usable identity with the fewest live sessions (ties: lowest
+  quota usage, then oldest use). Pins persist in `.codex-proxy.json` for 14 days. No round-robin; a
+  turn never flips identities mid-flight.
+- **Prompt-cache affinity.** `prompt_cache_key` (when not supplied) and the upstream `Session-Id` /
+  `session_id` headers are derived from the OpenCode session, so a session keeps hitting the same
+  prompt cache (observed ~99% cached input on follow-up turns).
+- **Quota + failover.** `x-codex-primary/secondary-used-percent`, window minutes, reset times and
+  plan type are captured from upstream response headers. A 429 (e.g. `usage_limit_reached`) puts that
+  identity on cooldown until its reset and the request fails over to another usable identity; the pin
+  moves too. When none is usable, the real 429 error is returned.
 
 ## Usage dashboard (OpenCode Desktop)
 
 `gui/` is the OpenCode Desktop GUI part in the `plugin.toml` format (contract 1.15); `package.json`
 points `./gui-experimental` at `./gui/plugin.toml`. `gui/init.js` registers the **Codex** side panel
-plus the command **Codex: Show usage**; all data comes from the `codex.panel` RPC (`usage`, `status`,
+and the command **Codex: Show usage**; all data comes from the `codex.panel` RPC (`usage`, `status`,
 `series`, `accounts`) instead of a loopback fetch. Files under `gui/` are plain CommonJS (no build
 step), loaded by Desktop as they are.
 
-The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Context page:
+The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Context page, top to
+bottom:
 
 - **Header** — like Prism's plan-quota header, a progress ring leads with the live Codex login's
   highest quota window (percentage, reset countdown in the tooltip), followed by tokens, cache-hit %
   and the estimated API-equivalent cost (or tokens, requests, cache-hit % and cost when no quota is
-  known yet), with `Today` (UTC midnight),
-  `24h`, `7d`, `30d` and `All` switches.
-- **5-hour + Weekly usage blocks** — two separate Prism-style blocks at the top, right above "Tokens by
-  model", for the live Codex identity (or the first identity with quota data): clock icon, window
-  label, percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
-  `status-danger` at 100%), and the account label + reset countdown.
+  known yet), with `Today` (UTC midnight), `24h`, `7d`, `30d` and `All` switches.
+- **5-hour + Weekly usage blocks** — two separate Prism-style blocks right above "Tokens by model"
+  for the live Codex identity (or the first identity with quota data): clock icon, window label,
+  percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
+  `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
-- **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total labels.
+- **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total
+  labels.
 - **Models** — per-model ledger rows: share bar, token count, share %, expandable details (requests,
-  API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a "Switch this session to
-  …" action that calls `Composer.SetModel("codex", modelID)`.
-- **Accounts** — cached identities and the live Codex login at the bottom of the tab (after Recent
-  errors, like the Keys section on coralbricks-proxy): label, plan, source tag, compact quota summary
-  (`5-hour 4% · Weekly 1%`; window labels follow `x-codex-primary/secondary-window-minutes` when
-  upstream sends them) and status (live sessions, cooling countdown, login needed).
+  API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a
+  "Switch this session to …" action that calls `Composer.SetModel("codex", modelID)`.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
+- **Accounts** — the last section of the tab: cached identities and the live Codex login with label,
+  plan, source tag (`live` / `cached`), compact quota summary (`5-hour 4% · Weekly 1%`) and status
+  (live sessions, cooling countdown, login needed).
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
 **Codex** tab.
 
 ## Behaviour
 
-**Pre-commit buffering.** Upstream SSE is buffered and validated until the first output-bearing
-event (`response.output_item.added`, text/reasoning delta, function call arguments, …). While
-waiting, the proxy already sent `200 text/event-stream` headers and emits `: keepalive` comments
-every 15 s so OpenCode's header timeout cannot trip during retries or slow reasoning. Any failure
-before commit — HTTP 5xx, network error, 401 (after refresh), 429 (switch account), invalid SSE,
-in-band retryable `error`/`response.failed`, early close — discards the buffer and retries the same
-body. Non-retryable errors (400 `invalid_request_error` / `model_not_found` / context overflow) are
-forwarded immediately without retry. Patient retries run within a 10-minute budget (12 attempts)
-with backoff 300 ms → 8 s.
+**Pre-commit buffering.** Upstream SSE is buffered and validated until the first output-bearing event
+(`response.output_item.added`, text/reasoning delta, function call arguments, …). While waiting, the
+proxy already sent `200 text/event-stream` headers and emits `: keepalive` comments every 15 s so
+OpenCode's header timeout cannot trip during retries or slow reasoning. Any failure before commit —
+HTTP 5xx, network error, 401 (after refresh), 429 (switch identity), invalid SSE, in-band retryable
+`error`/`response.failed`, early close — discards the buffer and retries the same body. Non-retryable
+errors (400 `invalid_request_error` / `model_not_found` / context overflow) are forwarded immediately.
+Patient retries run within a 10-minute budget (12 attempts) with backoff 300 ms → 8 s.
 
 **Post-commit.** Once output started, events are validated and forwarded live. If the upstream dies
-mid-stream the client receives a schema-valid `event: error` (`{"type":"error","code":"proxy_stream_interrupted",…}`).
+mid-stream the client receives a schema-valid `event: error` (`code: proxy_stream_interrupted`).
 
 **Request normalisation (Responses → Codex).** `stream:true`, `store:false`,
 `include:["reasoning.encrypted_content", …]`, `parallel_tool_calls` default `true`, output budget
@@ -168,14 +217,14 @@ copied from `max_completion_tokens`/`max_tokens` (min 16), `instructions` defaul
 session, and unsupported fields dropped (`temperature`, `top_p`, `truncation`,
 `prompt_cache_retention`, `prompt_cache_options`, `user`, `previous_response_id`, `stream_options`,
 `max_completion_tokens`, `max_tokens`). Upstream headers: `Authorization: Bearer <access_token>`,
-`ChatGPT-Account-ID`, `Originator: codex-tui`, `User-Agent: codex-tui/…`, `Version`,
-`session_id`, `Session-Id` (cache key), `X-Codex-Routing-Hint: model=<model>;tier=<service_tier>`.
+`ChatGPT-Account-ID`, `Originator: codex-tui`, `User-Agent: codex-tui/…`, `Version`, `session_id`,
+`Session-Id` (cache key), `X-Codex-Routing-Hint: model=<model>;tier=<service_tier>`.
 
 **Chat Completions too.** `POST /v1/chat/completions` (stream and non-stream) is translated to
 Responses for other OpenAI clients: system/developer messages → `instructions`, assistant
-`tool_calls` → `function_call` items, `tool` messages → `function_call_output`, tools/tool_choice/
-reasoning_effort/response_format mapped, and responses events back to `chat.completion(.chunk)`
-including `reasoning_content`, `tool_calls`, usage and `[DONE]`.
+`tool_calls` → `function_call` items, `tool` messages → `function_call_output`,
+tools/tool_choice/reasoning_effort/response_format mapped, and Responses events back to
+`chat.completion(.chunk)` including `reasoning_content`, `tool_calls`, usage and `[DONE]`.
 
 ## Routes (`http://127.0.0.1:17340`)
 
@@ -184,15 +233,22 @@ including `reasoning_content`, `tool_calls`, usage and `[DONE]`.
 | `POST /v1/responses` | OpenAI Responses API (stream or non-stream) |
 | `POST /v1/chat/completions` | OpenAI Chat Completions (stream or non-stream) |
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
-| `GET /status` | active streams, retries, accounts (masked), quota, pins, sessions, recent errors |
+| `GET /status` | active streams, retries, identities (masked), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
 | `POST /accounts` | `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
-| `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per account, plus the pricing table |
+| `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
 
-Usage is recorded from the upstream's own `usage` in the terminal `response.completed` event into
-`.codex-usage.jsonl` (pruned at 30 days / 5 MB) and `.codex-usage.json`.
+The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`,
+`accounts`).
+
+## Usage, cost and stored files
+
+Usage comes from the upstream's own `usage` in the terminal `response.completed` event and is written
+to `.codex-usage.jsonl` (pruned at 30 days / 5 MB) and `.codex-usage.json`. All runtime files live
+next to `index.js` by default: `.codex-proxy.json` (pins/sessions), `.codex-proxy.log`,
+`.codex-models.json` (catalog cache) and `accounts/` (cached identities, mode 0600).
 
 **Cost.** ChatGPT bills the subscription flat-rate, so each request also stores an **estimated
 API-equivalent cost** (`cost`, USD) computed from models.dev `openai` pricing per 1M tokens: uncached
@@ -202,8 +258,6 @@ tokens. Pricing covers every current Codex catalog model (`gpt-5.6-*`, `gpt-6*`,
 `gpt-reserve`, `codex-auto-review`); unknown models cost 0. Override or add rates with
 `CODEX_PROXY_PRICING="model=in/out/cached[/write],…"` (USD per 1M tokens). Older usage records without
 a `cost` field are priced on load.
-
-The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`, `accounts`).
 
 ## Environment overrides
 
@@ -231,7 +285,11 @@ npm test             # unit + integration tests against a local mock Codex/OAuth
 ```
 
 The plugin also runs standalone (`node index.js`) for curl tests:
-`curl -N http://127.0.0.1:17340/v1/responses -H 'content-type: application/json' -d '{"model":"gpt-5.6-luna","input":"hi","stream":true}'`.
+
+```
+curl -N http://127.0.0.1:17340/v1/responses -H 'content-type: application/json' \
+  -d '{"model":"gpt-5.6-luna","input":"hi","stream":true}'
+```
 
 ## Notes / limitations
 
@@ -239,6 +297,6 @@ The plugin also runs standalone (`node index.js`) for curl tests:
 - `POST /v1/responses/compact` is not implemented (OpenCode compacts through `/v1/responses` itself).
 - Images/audio in `input` are forwarded as Responses content parts; nothing is captioned or resized.
 - Prompt-cache hits require `prompt_cache_key`/`Session-Id` stability, which the per-session
-  derivation provides. Changing accounts (failover) loses that account's cache, as with CLIProxyAPI.
+  derivation provides. Changing identities (failover) loses that identity's cache, as with CLIProxyAPI.
 - Never share this endpoint: it exposes your ChatGPT subscription to anything that can reach
   `127.0.0.1:17340`.
