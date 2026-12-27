@@ -1,10 +1,10 @@
 // Turns the proxy's payloads into what the tab draws. Pure: no UI, no clock of
 // its own, and every missing field is treated as zero so a half-loaded report
 // renders a quiet page instead of throwing.
-const { fmtTokens, displayName, familyOf } = require("./format");
+const { fmtTokens, fmtCost, displayName, familyOf } = require("./format");
 
 const ZERO = Object.freeze({
-  requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0,
+  requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0, cost: 0,
   cachedPct: 0, avgMs: 0, ttftMs: 0, ttftN: 0, msSum: 0, ttftSum: 0,
 });
 
@@ -118,7 +118,7 @@ function groupBins(bins, cols, mode) {
     const byModel = Object.create(null);
     for (let i = s0; i < s1; i++) {
       const bin = bins[i] || {};
-      value += num(bin[mode === "requests" ? "requests" : "tokens"]);
+      value += num(mode === "cost" ? bin.cost : mode === "requests" ? bin.requests : bin.tokens);
       if (bin.model) {
         byModel[bin.model] = (byModel[bin.model] || 0) + num(bin.tokens);
         if (byModel[bin.model] > topTokens) { topTokens = byModel[bin.model]; top = bin.model; }
@@ -137,6 +137,7 @@ function groupBins(bins, cols, mode) {
 }
 
 function amount(mode, value) {
+  if (mode === "cost") return fmtCost(value);
   if (mode === "requests") return `${Math.round(value)} request${Math.round(value) === 1 ? "" : "s"}`;
   return fmtTokens(value);
 }
@@ -145,7 +146,7 @@ function binsOf(series, win, timeMode, cols) {
   const seriesWindow = win === "all" ? "30d" : win;
   const out = { available: false, window: seriesWindow, cols: Math.max(1, num(cols) || 1), list: [], leftText: STRIP_LABELS[seriesWindow] || "", midText: "", rightText: "" };
   if (!series || !Array.isArray(series.bins) || series.bins.length === 0) return out;
-  const grouped = groupBins(series.bins, out.cols, timeMode === "requests" ? "requests" : "tokens");
+  const grouped = groupBins(series.bins, out.cols, timeMode === "cost" ? "cost" : timeMode === "requests" ? "requests" : "tokens");
   out.available = true;
   out.list = grouped.list;
   out.cols = grouped.list.length;
@@ -197,6 +198,7 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
       cached: st.cached,
       uncached: Math.max(0, st.input - st.cached),
       cachedPct: st.cachedPct,
+      cost: st.cost,
       avgMs: st.avgMs,
       ttftMs: st.ttftMs,
       ttftN: st.ttftN,

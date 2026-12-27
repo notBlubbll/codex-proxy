@@ -1009,6 +1009,7 @@ function loadUsage() {
     const r = safeParseJson(line);
     if (!isPlainObject(r) || !Number.isFinite(r.t)) continue;
     if (now - r.t > USAGE_RETENTION_MS) continue;
+    if (typeof r.cost !== "number" || !Number.isFinite(r.cost)) r.cost = estimateCost(r.model, r);
     records.push(r);
   }
   usage.records = records;
@@ -1016,8 +1017,74 @@ function loadUsage() {
   for (const r of records) addToLifetime(usage.lifetime, r);
 }
 
+// API-equivalent USD pricing per 1M tokens (models.dev `openai` catalog, Dec 2026).
+// ChatGPT subscriptions are flat-rate; this is the estimated cost of the same tokens
+// on the OpenAI API, shown in the dashboard for comparison.
+const DEFAULT_PRICING = {
+  "gpt-6.3-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, tiers: [{ above: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }] },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, tiers: [{ above: 272000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }] },
+  "gpt-6.2-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ above: 272000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
+  "gpt-6.1-sol": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, tiers: [{ above: 272000, input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }] },
+  "gpt-6.1-terra": { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25, tiers: [{ above: 272000, input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 }] },
+  "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, tiers: [{ above: 272000, input: 20, output: 75, cacheRead: 2, cacheWrite: 25 }] },
+  "gpt-6-sol": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5, tiers: [{ above: 272000, input: 4, output: 15, cacheRead: 0.4, cacheWrite: 5 }] },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, tiers: [{ above: 272000, input: 0.2, output: 0.75, cacheRead: 0.02, cacheWrite: 0.25 }] },
+  "gpt-5.6-sol": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25, tiers: [{ above: 272000, input: 10, output: 45, cacheRead: 1, cacheWrite: 12.5 }] },
+  "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5, tiers: [{ above: 272000, input: 4, output: 18, cacheRead: 0.4, cacheWrite: 5 }] },
+  "gpt-5.6-luna": { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25, tiers: [{ above: 272000, input: 0.4, output: 1.8, cacheRead: 0.04, cacheWrite: 0.5 }] },
+  "gpt-5.5": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 0, tiers: [{ above: 272000, input: 10, output: 45, cacheRead: 1, cacheWrite: 0 }] },
+  "gpt-reserve": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+  "codex-auto-review": { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+};
+
+function loadPricing() {
+  const table = JSON.parse(JSON.stringify(DEFAULT_PRICING));
+  // CODEX_PROXY_PRICING="model=in/out/cached[/write],model2=..." (USD per 1M tokens)
+  const raw = process.env.CODEX_PROXY_PRICING || "";
+  for (const part of raw.split(",")) {
+    const m = part.trim().match(/^([^=]+)=([\d.]+)\/([\d.]+)\/([\d.]+)(?:\/([\d.]+))?$/);
+    if (!m) continue;
+    const model = m[1].trim().toLowerCase().replace(/^codex\//, "");
+    table[model] = { input: Number(m[2]), output: Number(m[3]), cacheRead: Number(m[4]), cacheWrite: m[5] !== undefined ? Number(m[5]) : Number(m[4]) };
+  }
+  return table;
+}
+
+const PRICING = loadPricing();
+
+function pricingFor(model) {
+  const id = String(model || "").toLowerCase().replace(/^codex\//, "");
+  return PRICING[id] || null;
+}
+
+// Estimated USD cost of one request's token usage. Unknown models cost 0.
+function estimateCost(model, u) {
+  const p = pricingFor(model);
+  if (!p) return 0;
+  const input = Number(u?.input) || 0;
+  const output = Number(u?.output) || 0;
+  const cached = Math.min(input, Math.max(0, Number(u?.cached) || 0));
+  const cacheWrite = Math.min(Math.max(0, input - cached), Math.max(0, Number(u?.cacheWrite) || 0));
+  let rates = p;
+  if (Array.isArray(p.tiers)) {
+    for (const t of p.tiers) if (input > t.above) rates = { ...p, ...t };
+  }
+  const uncached = Math.max(0, input - cached - cacheWrite);
+  const cost = (
+    uncached * rates.input +
+    cached * rates.cacheRead +
+    cacheWrite * (rates.cacheWrite ?? 0) +
+    output * rates.output
+  ) / 1_000_000;
+  return +cost.toFixed(8);
+}
+
+function recordCost(r) {
+  return typeof r?.cost === "number" && Number.isFinite(r.cost) ? r.cost : estimateCost(r?.model, r);
+}
+
 function emptyAgg() {
-  return { requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0, msSum: 0, ttftSum: 0, ttftN: 0 };
+  return { requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0, cost: 0, msSum: 0, ttftSum: 0, ttftN: 0 };
 }
 
 function addAgg(agg, r, sign = 1) {
@@ -1028,6 +1095,7 @@ function addAgg(agg, r, sign = 1) {
   agg.cached += sign * (Number(r.cached) || 0);
   agg.cacheWrite += sign * (Number(r.cacheWrite) || 0);
   agg.total += sign * (Number(r.total) || 0);
+  agg.cost += sign * recordCost(r);
   agg.msSum += sign * (Number(r.ms) || 0);
   if (sign > 0 && Number(r.ttftMs) > 0) { agg.ttftSum += Number(r.ttftMs); agg.ttftN += 1; }
 }
@@ -1036,6 +1104,7 @@ function finalizeAgg(agg) {
   agg.cachedPct = agg.input > 0 ? +((agg.cached / agg.input) * 100).toFixed(2) : 0;
   agg.avgMs = agg.requests > 0 ? Math.round(agg.msSum / agg.requests) : 0;
   agg.ttftMs = agg.ttftN > 0 ? Math.round(agg.ttftSum / agg.ttftN) : 0;
+  agg.cost = +(Number(agg.cost) || 0).toFixed(6);
   return agg;
 }
 
@@ -1066,6 +1135,7 @@ function normalizeUsage(raw) {
 function recordUsage(rec) {
   loadUsage();
   const r = { t: Date.now(), ...rec };
+  if (typeof r.cost !== "number" || !Number.isFinite(r.cost)) r.cost = estimateCost(r.model, r);
   usage.records.push(r);
   addToLifetime(usage.lifetime, r);
   try {
@@ -1106,7 +1176,7 @@ function usageReport() {
     "30d": now - 30 * 24 * 3600 * 1000,
     all: 0,
   };
-  const out = { proxy: "codex-proxy", updated: now, windows: {}, models: {}, lifetime: {}, refreshed: usage.refreshed, identities: accounts.size };
+  const out = { proxy: "codex-proxy", updated: now, windows: {}, models: {}, lifetime: {}, refreshed: usage.refreshed, identities: accounts.size, pricing: PRICING };
   for (const [name, since] of Object.entries(sinceMap)) {
     const agg = emptyAgg();
     const perModel = {};
@@ -1166,7 +1236,7 @@ function seriesReport(windowKey = "24h", bucketOverride = 0) {
   const count = Math.max(1, Math.min(240, Math.ceil((now - since) / bucketMs) + 1));
   const start = Math.floor(since / bucketMs) * bucketMs;
   const buckets = Array.from({ length: count }, (_, i) => ({
-    t: start + i * bucketMs, requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, tokens: 0, byModel: {},
+    t: start + i * bucketMs, requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, tokens: 0, cost: 0, byModel: {},
   }));
   for (const r of usage.records) {
     if (r.t < since) continue;
@@ -1181,9 +1251,11 @@ function seriesReport(windowKey = "24h", bucketOverride = 0) {
     b.reasoning += Number(r.reasoning) || 0;
     b.cached += Number(r.cached) || 0;
     b.tokens += inp + out;
+    b.cost += recordCost(r);
     const mk = r.model || "unknown";
     b.byModel[mk] = (b.byModel[mk] || 0) + inp + out;
   }
+  for (const b of buckets) b.cost = +b.cost.toFixed(6);
   return { proxy: "codex-proxy", window: windowKey, since, updated: now, bucketMs, identities: accounts.size, buckets };
 }
 
@@ -1206,7 +1278,7 @@ function panelSeriesReport(windowName = "24h", binCount = 36) {
   for (let i = 0; i < bins; i++) {
     out.bins.push({
       start: since + i * binMs, end: since + (i + 1) * binMs,
-      requests: 0, tokens: 0, input: 0, output: 0, cached: 0, model: null,
+      requests: 0, tokens: 0, input: 0, output: 0, cached: 0, cost: 0, model: null,
     });
   }
   const byModel = new Array(bins);
@@ -1223,11 +1295,13 @@ function panelSeriesReport(windowName = "24h", binCount = 36) {
     b.input += inp;
     b.output += outTok;
     b.cached += Number(r.cached) || 0;
+    b.cost += recordCost(r);
     const models = (byModel[bi] ||= {});
     const mk = r.model || "unknown";
     models[mk] = (models[mk] || 0) + tokens;
   }
   out.bins.forEach((b, i) => {
+    b.cost = +b.cost.toFixed(6);
     let best = null;
     let bestTokens = -1;
     for (const [m, tokens] of Object.entries(byModel[i] || {})) {
@@ -2688,6 +2762,8 @@ export const __test = {
   classifyHttpFailure,
   normalizeUsage,
   chatUsageFromResponses,
+  estimateCost,
+  PRICING,
   stableUuid,
   parseAccountFile,
   modelDisplayInfo,

@@ -284,6 +284,22 @@ await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", 
   }
 });
 
+await test("estimateCost: per-model pricing, cache discount and >272k tier", () => {
+  const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
+  assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 100_000, output: 1_000_000, cached: 0 }), 0.02 + 1.2));
+  assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 100_000, output: 0, cached: 100_000 }), 0.002));
+  assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 500_000, output: 0, cached: 0 }), 0.2)); // tier: $0.4/M above 272k
+  assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 1_000_000, output: 1_000_000, cached: 0 }), 2.2)); // tiered: $0.4 + $1.8
+  assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 12, output: 6, cached: 4 }), 8.88e-6));
+  assert.ok(near(T.estimateCost("gpt-6.3-astra", { input: 1_000_000, output: 0, cached: 0 }), 16)); // tier >272k
+  assert.ok(near(T.estimateCost("gpt-6.3-astra", { input: 1000, output: 1000, cached: 0 }), (1000 * 8 + 1000 * 40) / 1e6));
+  assert.ok(near(T.estimateCost("codex/gpt-5.6-sol", { input: 0, output: 1_000_000, cached: 0 }), 30));
+  assert.equal(T.estimateCost("unknown-model", { input: 1_000_000, output: 1_000_000, cached: 0 }), 0);
+  for (const id of ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"]) {
+    assert.ok(T.PRICING[id] && T.PRICING[id].input > 0 && T.PRICING[id].output > 0, `pricing ${id}`);
+  }
+});
+
 await test("parseAccountFile: Codex and CLIProxyAPI formats", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-unit-"));
   const f1 = path.join(dir, "auth.json");
@@ -1027,6 +1043,12 @@ await test("it: usage windows (incl. Today) carry per-model stats + /usage/serie
     assert.equal(u.models["24h"]["gpt-5.6-luna"].requests, 2);
     assert.equal(u.windows.all.perAccount["u@example.com"].requests, 2);
     assert.equal(u.lifetime["gpt-5.6-luna"].requests, 2);
+    // cost: 2 × (8 uncached*0.2 + 4 cached*0.02 + 6 output*1.2) / 1e6 = 0.00001776 → $0.000018
+    assert.equal(w.cost, 0.000018);
+    assert.equal(w.perModel["gpt-5.6-luna"].cost, 0.000018);
+    assert.equal(w.perAccount["u@example.com"].cost, 0.000018);
+    assert.equal(u.lifetime["gpt-5.6-luna"].cost, 0.000018);
+    assert.ok(u.pricing["gpt-5.6-luna"].input === 0.2);
 
     const s = await (await fetch(`${proxy.base}/usage/series?window=24h`)).json();
     assert.equal(s.window, "24h");
@@ -1037,11 +1059,13 @@ await test("it: usage windows (incl. Today) carry per-model stats + /usage/serie
     assert.equal(s.buckets.reduce((n, b) => n + b.cached, 0), 8);
     const totalByModel = s.buckets.reduce((n, b) => n + (b.byModel["gpt-5.6-luna"] || 0), 0);
     assert.equal(totalByModel, 36);
+    assert.equal(+s.buckets.reduce((n, b) => n + b.cost, 0).toFixed(6), 0.000018);
 
     const p = await (await fetch(`${proxy.base}/usage/series?window=24h&bins=48`)).json();
     assert.equal(p.bins.length, 48);
     assert.equal(p.bins.reduce((n, b) => n + b.requests, 0), 2);
     assert.ok(p.bins.some((b) => b.model === "gpt-5.6-luna" && b.tokens === 36));
+    assert.equal(+p.bins.reduce((n, b) => n + b.cost, 0).toFixed(6), 0.000018);
     const bad = await fetch(`${proxy.base}/usage/series?window=bogus&bins=48`);
     assert.equal(bad.status, 400);
   } finally {
@@ -1181,13 +1205,17 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(fmt.familyOf("gpt-6.1-terra"), "terra");
 
     const now = Date.now();
+    assert.equal(fmt.fmtCost(0), "$0");
+    assert.equal(fmt.fmtCost(0.004), "<$0.01");
+    assert.equal(fmt.fmtCost(1.864), "$1.86");
+    assert.equal(fmt.fmtCost(1234.5), "$1,234.50");
     const usage = {
       windows: {
         "24h": {
-          requests: 3, input: 30000, output: 100, reasoning: 20, cached: 24000, cachedPct: 80, avgMs: 1500, ttftMs: 400, ttftN: 3,
+          requests: 3, input: 30000, output: 100, reasoning: 20, cached: 24000, cachedPct: 80, avgMs: 1500, ttftMs: 400, ttftN: 3, cost: 1.23,
           perModel: {
-            "gpt-5.6-luna": { requests: 2, input: 20000, output: 60, reasoning: 10, cached: 16000, cachedPct: 80, avgMs: 1200, ttftMs: 300, ttftN: 2 },
-            "gpt-5.6-sol": { requests: 1, input: 10000, output: 40, reasoning: 10, cached: 8000, cachedPct: 80, avgMs: 2100, ttftMs: 600, ttftN: 1 },
+            "gpt-5.6-luna": { requests: 2, input: 20000, output: 60, reasoning: 10, cached: 16000, cachedPct: 80, avgMs: 1200, ttftMs: 300, ttftN: 2, cost: 0.5 },
+            "gpt-5.6-sol": { requests: 1, input: 10000, output: 40, reasoning: 10, cached: 8000, cachedPct: 80, avgMs: 2100, ttftMs: 600, ttftN: 1, cost: 0.73 },
           },
           perAccount: {},
         },
@@ -1195,7 +1223,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       models: {},
       lifetime: {},
     };
-    const series = { window: "24h", bins: Array.from({ length: 48 }, (_, i) => ({ start: now - (48 - i) * 1800000, end: now - (47 - i) * 1800000, requests: i === 40 || i === 46 ? 1 : 0, tokens: i === 40 ? 15000 : i === 46 ? 10000 : 0, input: 0, output: 0, cached: 0, model: i === 40 ? "gpt-5.6-luna" : i === 46 ? "gpt-5.6-sol" : null })) };
+    const series = { window: "24h", bins: Array.from({ length: 48 }, (_, i) => ({ start: now - (48 - i) * 1800000, end: now - (47 - i) * 1800000, requests: i === 40 || i === 46 ? 1 : 0, tokens: i === 40 ? 15000 : i === 46 ? 10000 : 0, input: 0, output: 0, cached: 0, cost: i === 40 ? 0.4 : i === 46 ? 0.83 : 0, model: i === 40 ? "gpt-5.6-luna" : i === 46 ? "gpt-5.6-sol" : null })) };
     const status = {
       accounts: [
         { id: "acc-1", label: "alice@example.com", plan: "team", source: "auth.json", sourceKind: "codex-login", primary: true, cached: false, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 12, secondaryUsedPercent: 44, primaryResetAt: now + 3600e3, secondaryResetAt: now + 86400e3 }, liveSessions: 1, cooldownUntil: 0 },
@@ -1207,6 +1235,14 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.rows.length, 2);
     assert.equal(v.rows[0].name, "GPT-5.6 Luna");
     assert.ok(Math.abs(v.rows[0].share - 0.666) < 0.01);
+    // cost is carried through totals, model rows and the series strip
+    assert.equal(v.totals.cost, 1.23);
+    assert.equal(v.rows[0].cost, 0.5);
+    assert.equal(v.rows[1].cost, 0.73);
+    const costView = shape.buildView({ usage, status, series, win: "24h", timeMode: "cost", cols: 36, now });
+    assert.equal(costView.bins.available, true);
+    assert.equal(costView.bins.rightText, "total $1.23");
+    assert.equal(costView.bins.midText, "peak $0.83");
     assert.equal(v.accounts.length, 2);
     assert.equal(v.accounts[0].primaryUsed, 12);
     assert.equal(v.accounts[1].cached, true);
@@ -1240,8 +1276,16 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       const out = panel.render(envFor({}, width !== 600), view, { width, active: true });
       assert.ok(out && out.kind === "col");
     }
-    // selected row + requests mode + empty state + loading/error states
+    // Accounts stays the last section of the tab (after Recent errors), like Keys on coralbricks-proxy
+    const rendered = JSON.stringify(panel.render(envFor({}, true), view, { width: 440, active: true }));
+    const iModels = rendered.indexOf('"sec-models"');
+    const iErrors = rendered.indexOf('"sec-errors"');
+    const iAccounts = rendered.indexOf('"sec-accounts"');
+    assert.ok(iModels > 0 && iErrors > iModels && iAccounts > iErrors, `section order models=${iModels} errors=${iErrors} accounts=${iAccounts}`);
+    assert.ok(rendered.includes("$1.23 est."), "header cost");
+    // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
+    panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "cost" }, true), view, { width: 440, active: true });
     const emptyUsage = { windows: { "24h": { requests: 0, perModel: {} } } };
     panel.render(envFor({ usage: emptyUsage, statusReport: { accounts: [], recentErrors: [] }, series: null }, false), view, { width: 440, active: true });
     for (const st of ["loading", "error"]) {

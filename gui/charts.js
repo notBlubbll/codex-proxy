@@ -8,6 +8,7 @@ const { SUB, MICRO, TINY, FAMILY_ICON, compact, modeBtn, sectionHeader } = requi
 const TIME_MODES = [
   ["requests", "Requests"],
   ["tokens", "Tokens"],
+  ["cost", "Cost"],
 ];
 
 function focusMatches(focus, id, bigIds) {

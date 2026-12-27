@@ -40,6 +40,16 @@ function fmtPct2(value) {
   return `${Number.isInteger(n) ? String(n) : n.toFixed(2)}%`;
 }
 
+// $0, <$0.01, $1.86, $910.20, $1,234.50  (no Intl: the host runtime may lack it)
+function fmtCost(value) {
+  const n = num(value);
+  if (n <= 0) return "$0";
+  if (n < 0.01) return "<$0.01";
+  const cents = String(Math.round(n * 100));
+  const whole = (cents.length > 2 ? cents.slice(0, -2) : "0").replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `$${whole}.${cents.slice(-2).padStart(2, "0")}`;
+}
+
 // 597 ms, 3.9 s, 1m 12s
 function fmtMs(value) {
   const n = num(value);
@@ -111,4 +121,4 @@ function familyOf(id) {
   return "other";
 }
 
-module.exports = { fmtTokens, fmtPct, fmtPct2, fmtMs, fmtCountdown, fmtClock, windowLabel, displayName, familyOf };
+module.exports = { fmtTokens, fmtPct, fmtPct2, fmtCost, fmtMs, fmtCountdown, fmtClock, windowLabel, displayName, familyOf };

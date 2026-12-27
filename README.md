@@ -122,20 +122,22 @@ step), loaded by Desktop as they are.
 The tab follows the same layout as the coralbricks-proxy panel and OpenCode's Context page:
 
 - **Header** — like Prism's plan-quota header, a progress ring leads with the live Codex login's
-  highest quota window (percentage, reset countdown in the tooltip), followed by tokens and cache-hit
-  % (or tokens, requests and cache-hit % when no quota is known yet), with `Today` (UTC midnight),
+  highest quota window (percentage, reset countdown in the tooltip), followed by tokens, cache-hit %
+  and the estimated API-equivalent cost (or tokens, requests, cache-hit % and cost when no quota is
+  known yet), with `Today` (UTC midnight),
   `24h`, `7d`, `30d` and `All` switches.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
-- **Over time** — time strip fed by `series` with `Requests` / `Tokens` modes, peak and total labels.
+- **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total labels.
 - **Models** — per-model ledger rows: share bar, token count, share %, expandable details (requests,
-  average latency, first token, input/cached/uncached, output/reasoning) and a "Switch this session to
+  API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a "Switch this session to
   …" action that calls `Composer.SetModel("codex", modelID)`.
 - **Accounts** — cached identities and the live Codex login: label, plan, source tag and status (live
   sessions, cooling countdown, login needed), followed by **Prism-style usage bars** for both Codex
   quota windows (5-hour and weekly): clock icon, window label, threshold-coloured progress bar
   (`text-muted` → `status-warning` at 80% → `status-danger` at 100%), percentage and reset countdown.
-  Window labels follow `x-codex-primary/secondary-window-minutes` when upstream sends them.
+  Window labels follow `x-codex-primary/secondary-window-minutes` when upstream sends them. Accounts is
+  the last section of the tab (after Recent errors), like the Keys section on coralbricks-proxy.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
@@ -182,13 +184,21 @@ including `reasoning_content`, `tool_calls`, usage and `[DONE]`.
 | `GET /status` | active streams, retries, accounts (masked), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
 | `POST /accounts` | `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
-| `GET /usage` | requests/tokens (input, output, reasoning, cached, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per account |
+| `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per account, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
 
 Usage is recorded from the upstream's own `usage` in the terminal `response.completed` event into
-`.codex-usage.jsonl` (pruned at 30 days / 5 MB) and `.codex-usage.json`. Subscription requests are
-billed by ChatGPT, so no USD cost is fabricated.
+`.codex-usage.jsonl` (pruned at 30 days / 5 MB) and `.codex-usage.json`.
+
+**Cost.** ChatGPT bills the subscription flat-rate, so each request also stores an **estimated
+API-equivalent cost** (`cost`, USD) computed from models.dev `openai` pricing per 1M tokens: uncached
+input at the input rate, cached input at the cache-read rate, cache writes at the cache-write rate,
+output at the output rate, and the doubled `>272k` context tier when a request's input exceeds 272,000
+tokens. Pricing covers every current Codex catalog model (`gpt-5.6-*`, `gpt-6*`, `gpt-5.5`,
+`gpt-reserve`, `codex-auto-review`); unknown models cost 0. Override or add rates with
+`CODEX_PROXY_PRICING="model=in/out/cached[/write],…"` (USD per 1M tokens). Older usage records without
+a `cost` field are priced on load.
 
 The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`, `accounts`).
 
@@ -203,6 +213,7 @@ The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`,
 | `CODEX_PROXY_AUTH_DIR` / `CODEX_PROXY_AUTH_FILES` | extra account sources |
 | `CODEX_PROXY_STATE` / `CODEX_PROXY_USAGE_JSONL` / `CODEX_PROXY_USAGE_JSON` / `CODEX_PROXY_LOG` | files next to `index.js` |
 | `CODEX_PROXY_ACCOUNTS_DIR` | cached identities directory (default `accounts/` next to the state file) |
+| `CODEX_PROXY_PRICING` | `model=in/out/cached[/write],…` USD per 1M tokens, overrides the models.dev table |
 | `CODEX_PROXY_CLIENT_VERSION` | `0.180.0` |
 | `CODEX_PROXY_RETRY_BUDGET_MS` / `CODEX_PROXY_MAX_ATTEMPTS` | `600000` / `12` |
 | `CODEX_PROXY_KEEPALIVE_MS` / `CODEX_PROXY_UPSTREAM_IDLE_MS` / `CODEX_PROXY_HEADER_TIMEOUT_MS` | `15000` / `900000` / `60000` |
