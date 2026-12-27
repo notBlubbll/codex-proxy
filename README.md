@@ -30,8 +30,8 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
 ### Creating multiple accounts
 
-- You can create more ChatGPT accounts right now using the **same credit card** — a credit card is
-  required when signing up.
+- You can create more ChatGPT accounts right now using the **same credit card**, though the same card
+  **may not work** for every account — a credit card is required when signing up.
 - You do **not** need a new Gmail address for each one: Gmail plus-addressing gives you unlimited
   separate ChatGPT accounts on a single mailbox — `yourname+key1@gmail.com`, `yourname+key2@gmail.com`,
   … where the `+xyz` part can be anything you want (e.g. `key1`, `key2`). Each alias is its own
