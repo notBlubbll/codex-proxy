@@ -32,6 +32,8 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
   separate ChatGPT accounts on a single mailbox — `yourname+key1@gmail.com`, `yourname+key2@gmail.com`,
   … where the `+xyz` part can be anything you want (e.g. `key1`, `key2`). Each alias is its own
   account; sign in to each one in Codex once and codex-proxy caches them as separate identities.
+- The Gmail `+xyz` trick might not work (ChatGPT may reject or merge plus-addressed signups); if it
+  doesn't, **https://addy.io** works for creating separate aliases/accounts.
 
 ## Quick start
 
