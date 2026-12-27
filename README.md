@@ -198,10 +198,12 @@ never loses the previous one:
 - **Emulated Codex OAuth (full Codex permissions)** — for 5h/weekly plan usage on token-sharing-only
   accounts, codex-proxy runs the Codex CLI OAuth flow itself: client `app_EMoamEEZ73f0CkXaXp7hrann`,
   scopes `openid profile email offline_access api.connectors.read api.connectors.invoke`, PKCE S256,
-  local callback on `127.0.0.1:1455` (fallback `1457`), `originator=codex_cli_rs`. It is triggered
-  automatically (once per email, 15-min throttle) when the active account is token-sharing, has no
-  legacy Codex credential, and its plan quota is missing or stale (older than 5 minutes), and can
-  also be used as the Add account fallback — **Codex does not need to be installed**. The resulting
+  local callback on `127.0.0.1:1455` (fallback `1457`), `originator=codex_cli_rs`. It starts
+  automatically right after **Add account** finishes for the newly added account (so its plan quota
+  works immediately), and otherwise (once per email, 15-min throttle) when the active account is
+  token-sharing, has no legacy Codex credential, and its plan quota is missing or stale (older than
+  5 minutes). It can also be used as the Add account fallback — **Codex does not need to be
+  installed**. The resulting
   credential is a full Codex login saved in `accounts/` and is used to read `wham/usage`; until it
   exists the dashboard shows the account's local 5h/7d token counts instead. You can also start it
   manually at any time with `POST /accounts {"codexLogin": true}` (the dashboard's **Add account**
