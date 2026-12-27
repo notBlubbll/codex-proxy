@@ -41,6 +41,12 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
 ## Quick start
 
+> **The whole proxy is optional.** OpenCode has native ChatGPT OAuth built in, so you can just sign in
+> there and use ChatGPT models without codex-proxy. codex-proxy is for when you want more: quicker
+> usage tracking, spillover to another account when one hits its limit, smart routing, and the usage
+> dashboard. Native OpenCode OAuth works fine on its own, but it won't offer the dashboard, usage
+> tracking or smart routing.
+
 **1. Install Codex and sign in once (per ChatGPT account).** Codex is the only thing that talks to
 OpenAI; codex-proxy reuses its login.
 
