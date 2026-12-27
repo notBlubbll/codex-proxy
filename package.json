@@ -1,18 +1,21 @@
 {
   "name": "codex-proxy",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "OpenCode V2 plugin: an OpenAI-only local proxy that turns Codex/ChatGPT OAuth logins into the ChatGPT model provider for OpenCode",
+  "description": "OpenCode V2 plugin: an OpenAI-only local proxy that turns Codex/ChatGPT OAuth logins into the ChatGPT model provider for OpenCode, with a Desktop usage dashboard and cached identities",
   "type": "module",
   "main": "./index.js",
   "exports": {
     ".": "./index.js",
-    "./server": "./index.js"
+    "./server": "./index.js",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "index.js",
+    "gui",
     "opencode.codex.json",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "start": "node index.js",

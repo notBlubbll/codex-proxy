@@ -13,6 +13,7 @@ import net from "node:net";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import Module, { createRequire } from "node:module";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const INDEX = path.join(ROOT, "index.js");
@@ -952,6 +953,249 @@ await test("it: fatal refresh (refresh_token_reused) marks needsLogin and return
   } finally {
     await proxy.stop();
     mock.server.close();
+  }
+});
+
+await test("it: usage windows (incl. Today) carry per-model stats + /usage/series + panel series", async () => {
+  const mock = await startMock();
+  const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "one" });
+  mock.state.handler = (body, headers, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const b of blocks) res.write(b);
+    res.end();
+  };
+  const proxy = await startProxy(mock.port);
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "u@example.com", accountId: "acct-u" }));
+    for (let i = 0; i < 2; i++) {
+      const r = await fetch(`${proxy.base}/v1/responses`, {
+        method: "POST", headers: { "content-type": "application/json", "x-opencode-session-id": `ses_usage_${i}` },
+        body: JSON.stringify({ model: "gpt-5.6-luna", input: "hi", stream: false }),
+      });
+      assert.equal(r.status, 200);
+    }
+    const u = await (await fetch(`${proxy.base}/usage`)).json();
+    assert.equal(u.proxy, "codex-proxy");
+    for (const win of ["24u", "24h", "7d", "30d", "all"]) assert.ok(u.windows[win], `window ${win}`);
+    const w = u.windows["24h"];
+    assert.equal(w.requests, 2);
+    assert.equal(w.input, 24);
+    assert.equal(w.cached, 8);
+    assert.equal(w.cachedPct, 33.33);
+    assert.ok(w.avgMs >= 0 && w.msSum >= 0);
+    assert.ok(w.ttftN >= 2);
+    assert.equal(w.perModel["gpt-5.6-luna"].requests, 2);
+    assert.equal(w.perModel["gpt-5.6-luna"].cachedPct, 33.33);
+    assert.equal(u.models["24h"]["gpt-5.6-luna"].requests, 2);
+    assert.equal(u.windows.all.perAccount["u@example.com"].requests, 2);
+    assert.equal(u.lifetime["gpt-5.6-luna"].requests, 2);
+
+    const s = await (await fetch(`${proxy.base}/usage/series?window=24h`)).json();
+    assert.equal(s.window, "24h");
+    assert.equal(s.bucketMs, 3600000);
+    assert.ok(Array.isArray(s.buckets) && s.buckets.length >= 24);
+    assert.equal(s.buckets.reduce((n, b) => n + b.requests, 0), 2);
+    assert.equal(s.buckets.reduce((n, b) => n + b.tokens, 0), 2 * (12 + 6));
+    assert.equal(s.buckets.reduce((n, b) => n + b.cached, 0), 8);
+    const totalByModel = s.buckets.reduce((n, b) => n + (b.byModel["gpt-5.6-luna"] || 0), 0);
+    assert.equal(totalByModel, 36);
+
+    const p = await (await fetch(`${proxy.base}/usage/series?window=24h&bins=48`)).json();
+    assert.equal(p.bins.length, 48);
+    assert.equal(p.bins.reduce((n, b) => n + b.requests, 0), 2);
+    assert.ok(p.bins.some((b) => b.model === "gpt-5.6-luna" && b.tokens === 36));
+    const bad = await fetch(`${proxy.base}/usage/series?window=bogus&bins=48`);
+    assert.equal(bad.status, 400);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
+await test("it: identities — capture, switch preserves old login, import, remove", async () => {
+  const mock = await startMock();
+  const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "identity ok" });
+  let expectedAuth = "";
+  mock.state.handler = (body, headers, res) => {
+    if (expectedAuth && headers.authorization !== `Bearer ${expectedAuth}`) {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "wrong account token", type: "authentication_error" } }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const b of blocks) res.write(b);
+    res.end();
+  };
+  const proxy = await startProxy(mock.port);
+  try {
+    const A = codexAuthFile({ email: "alpha@example.com", accountId: "acct-alpha", refreshToken: "rt-alpha" });
+    const B = codexAuthFile({ email: "beta@example.com", accountId: "acct-beta", refreshToken: "rt-beta" });
+    const C = codexAuthFile({ email: "gamma@example.com", accountId: "acct-gamma", refreshToken: "rt-gamma" });
+    proxy.writeAuth(A);
+    let accs = await (await fetch(`${proxy.base}/accounts`)).json();
+    assert.equal(accs.accounts.length, 1);
+    const idA = accs.accounts[0].id;
+    assert.equal(accs.accounts[0].primary, true);
+    assert.equal(accs.accounts[0].sourceKind, "codex-login");
+
+    // capture: cache the live Codex login into the managed identities directory
+    let r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ capture: true }) });
+    assert.equal(r.status, 200);
+    let j = await r.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.cached.length, 1);
+    assert.equal(j.cached[0].id, idA);
+    const identitiesDir = accs.identitiesDir;
+    assert.ok(fs.existsSync(path.join(identitiesDir, j.cached[0].file)));
+
+    // switch ~/.codex/auth.json to identity B: A must survive as a cached identity
+    proxy.writeAuth(B);
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ reload: true }) });
+    assert.equal(r.status, 200);
+    j = await r.json();
+    assert.equal(j.accounts.length, 2);
+    const aRow = j.accounts.find((x) => x.id === idA);
+    const bRow = j.accounts.find((x) => x.id !== idA);
+    assert.ok(aRow && bRow);
+    assert.equal(aRow.cached, true);
+    assert.equal(aRow.primary, false);
+    assert.equal(aRow.sourceKind, "cached-identity");
+    assert.equal(bRow.primary, true);
+    assert.equal(bRow.label, "be…@example.com");
+    const afterSwitch = await (await fetch(`${proxy.base}/accounts`)).json();
+    assert.deepEqual(afterSwitch.counts, { total: 2, cached: 1, primary: 1 });
+
+    // the preserved identity still serves requests when pinned
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pin: { session: "ses_ident", account: idA } }) });
+    assert.equal(r.status, 200);
+    expectedAuth = A.tokens.access_token;
+    r = await fetch(`${proxy.base}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json", "x-opencode-session-id": "ses_ident" },
+      body: JSON.stringify({ model: "gpt-5.6-luna", input: "hi", stream: false }),
+    });
+    assert.equal(r.status, 200);
+    assert.equal(mock.state.requests.length, 1);
+    assert.equal(mock.state.requests[0].headers.authorization, `Bearer ${A.tokens.access_token}`);
+    const usage = await (await fetch(`${proxy.base}/usage`)).json();
+    assert.equal(usage.windows.all.perAccount["alpha@example.com"].requests, 1);
+
+    // import an external auth file (identity C) into the identity cache
+    const importDir = path.join(proxy.dir, "foreign");
+    fs.mkdirSync(importDir, { recursive: true });
+    const cFile = path.join(importDir, "auth.json");
+    fs.writeFileSync(cFile, JSON.stringify(C));
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ import: cFile }) });
+    assert.equal(r.status, 200);
+    j = await r.json();
+    assert.equal(j.ok, true);
+    assert.equal(j.results[0].ok, true);
+    assert.equal(j.accounts.length, 3);
+    const cRow = j.accounts.find((x) => x.label === "ga…@example.com");
+    assert.ok(cRow && cRow.cached === true);
+    assert.equal(cRow.sourceKind, "cached-identity");
+
+    // importing a non-auth file reports an error
+    const badFile = path.join(importDir, "bad.json");
+    fs.writeFileSync(badFile, JSON.stringify({ hello: "world" }));
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ import: badFile }) });
+    j = await r.json();
+    assert.equal(j.ok, false);
+    assert.equal(j.results[0].ok, false);
+
+    // remove cached identity A; removing the live primary is refused
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ remove: idA }) });
+    assert.equal(r.status, 200);
+    j = await r.json();
+    assert.equal(j.accounts.length, 2);
+    assert.equal(j.accounts.find((x) => x.id === idA), undefined);
+    r = await fetch(`${proxy.base}/accounts`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ remove: bRow.id }) });
+    assert.equal(r.status, 400);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
+await test("gui: Codex dashboard modules render with the proxy payload shapes", () => {
+  // gui/*.js are plain CommonJS loaded by Desktop as-is; the package itself is
+  // "type": "module", so copy them to a temp dir without a package.json to require them.
+  const guiSrc = path.join(ROOT, "gui");
+  const guiDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-gui-"));
+  for (const name of fs.readdirSync(guiSrc)) if (name.endsWith(".js")) fs.copyFileSync(path.join(guiSrc, name), path.join(guiDir, name));
+  const origLoad = Module._load;
+  const uiProxy = new Proxy({}, { get: (_t, prop) => (prop === "__esModule" ? false : (...args) => ({ kind: String(prop), args })) });
+  Module._load = function (request, parent, isMain) {
+    if (request === "@opencode/ui") return uiProxy;
+    if (request === "@opencode/plugin") return { defineWindow: (fn) => fn };
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    const req = createRequire(path.join(guiDir, "panel.js"));
+    const fmt = req(path.join(guiDir, "format.js"));
+    const shape = req(path.join(guiDir, "shape.js"));
+    const panel = req(path.join(guiDir, "panel.js"));
+    assert.equal(fmt.displayName("gpt-5.6-luna"), "GPT-5.6 Luna");
+    assert.equal(fmt.displayName("gpt-6.3-astra"), "GPT-6.3 Astra");
+    assert.equal(fmt.displayName("codex-auto-review"), "Codex Auto Review");
+    assert.equal(fmt.familyOf("gpt-5.6-luna"), "luna");
+    assert.equal(fmt.familyOf("gpt-5.6-sol"), "sol");
+    assert.equal(fmt.familyOf("gpt-6.3-astra"), "astra");
+    assert.equal(fmt.familyOf("gpt-6.1-terra"), "terra");
+
+    const now = Date.now();
+    const usage = {
+      windows: {
+        "24h": {
+          requests: 3, input: 30000, output: 100, reasoning: 20, cached: 24000, cachedPct: 80, avgMs: 1500, ttftMs: 400, ttftN: 3,
+          perModel: {
+            "gpt-5.6-luna": { requests: 2, input: 20000, output: 60, reasoning: 10, cached: 16000, cachedPct: 80, avgMs: 1200, ttftMs: 300, ttftN: 2 },
+            "gpt-5.6-sol": { requests: 1, input: 10000, output: 40, reasoning: 10, cached: 8000, cachedPct: 80, avgMs: 2100, ttftMs: 600, ttftN: 1 },
+          },
+          perAccount: {},
+        },
+      },
+      models: {},
+      lifetime: {},
+    };
+    const series = { window: "24h", bins: Array.from({ length: 48 }, (_, i) => ({ start: now - (48 - i) * 1800000, end: now - (47 - i) * 1800000, requests: i === 40 || i === 46 ? 1 : 0, tokens: i === 40 ? 15000 : i === 46 ? 10000 : 0, input: 0, output: 0, cached: 0, model: i === 40 ? "gpt-5.6-luna" : i === 46 ? "gpt-5.6-sol" : null })) };
+    const status = {
+      accounts: [
+        { id: "acc-1", label: "alice@example.com", plan: "team", source: "auth.json", sourceKind: "codex-login", primary: true, cached: false, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 12, secondaryUsedPercent: 44, primaryResetAt: now + 3600e3, secondaryResetAt: now + 86400e3 }, liveSessions: 1, cooldownUntil: 0 },
+        { id: "acc-2", label: "bob@example.com", plan: "plus", source: "codex-work-acc-2.json", sourceKind: "cached-identity", primary: false, cached: true, needsLogin: false, cooling: true, cooldownUntil: now + 600e3, quota: { primaryUsedPercent: 100, secondaryUsedPercent: 90 }, liveSessions: 0 },
+      ],
+      recentErrors: [{ at: now - 5000, kind: "upstream", status: 429, model: "gpt-5.6-luna", detail: "usage_limit_reached The usage limit has been reached" }],
+    };
+    const v = shape.buildView({ usage, status, series, win: "24h", timeMode: "tokens", cols: 36, now });
+    assert.equal(v.rows.length, 2);
+    assert.equal(v.rows[0].name, "GPT-5.6 Luna");
+    assert.ok(Math.abs(v.rows[0].share - 0.666) < 0.01);
+    assert.equal(v.accounts.length, 2);
+    assert.equal(v.accounts[0].primaryUsed, 12);
+    assert.equal(v.accounts[1].cached, true);
+    assert.equal(v.errors.length, 1);
+    assert.equal(v.bins.available, true);
+    assert.equal(v.bins.list.length, 36);
+    const envFor = (state, dark) => ({
+      state: { status: "ready", win: "24h", timeMode: "tokens", selected: null, focus: null, showAll: false, usage, statusReport: status, series, seriesWindow: "24h", seriesMissing: false, rev: 1, updated: now, active: true, closed: false, ...state },
+      Theme: { Current: () => ({ id: "t" }), IsDark: () => dark, Resolve: (n) => ({ "bg-base": "#111111", "surface-1": "#1a1a1a", "surface-2": "#222222", "surface-3": "#333333", "text-chrome": "#ffffff", "text-muted": "#bbbbbb", "text-faint": "#888888", "avatar-cyan": "#00aaaa", "avatar-blue": "#3366ff", "avatar-pink": "#ff66aa", "status-success": "#33cc66", "status-info": "#3399ff", "icon-weak": "#aaaaaa" }[n] || "#888888") },
+      refresh() {}, reload() {}, onRender() {},
+    });
+    const view = { Memo: (_k, _ver, fn) => fn(), Handler: (fn) => fn };
+    for (const width of [320, 440, 600]) {
+      const out = panel.render(envFor({}, width !== 600), view, { width, active: true });
+      assert.ok(out && out.kind === "col");
+    }
+    // selected row + requests mode + empty state + loading/error states
+    panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
+    const emptyUsage = { windows: { "24h": { requests: 0, perModel: {} } } };
+    panel.render(envFor({ usage: emptyUsage, statusReport: { accounts: [], recentErrors: [] }, series: null }, false), view, { width: 440, active: true });
+    for (const st of ["loading", "error"]) {
+      const e = envFor({ status: st, error: "boom" }, true);
+      panel.render(e, view, { width: 440, active: true });
+    }
+  } finally {
+    Module._load = origLoad;
+    try { fs.rmSync(guiDir, { recursive: true, force: true }); } catch {}
   }
 });
 

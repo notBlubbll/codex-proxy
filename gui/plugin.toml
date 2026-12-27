@@ -1,0 +1,7 @@
+id = "codex"
+name = "Codex"
+version = "1.0.0"
+contract = "1.15"
+description = "Codex (ChatGPT) proxy usage: tokens by model, usage over time, cached identities and quota"
+entry = "init.js"
+capabilities = ["server-rpc"]

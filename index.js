@@ -48,7 +48,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
-const VERSION = "1.0.0";
+const VERSION = "1.1.0";
 const LISTEN_HOST = "127.0.0.1";
 const PORT_DEFAULT = 17340;
 const UPSTREAM_DEFAULT = "https://chatgpt.com/backend-api/codex";
@@ -65,6 +65,8 @@ const UPSTREAM_BASE = (process.env.CODEX_PROXY_UPSTREAM || UPSTREAM_DEFAULT).rep
 const TOKEN_URL = process.env.CODEX_PROXY_TOKEN_URL || TOKEN_URL_DEFAULT;
 const CLIENT_VERSION = process.env.CODEX_PROXY_CLIENT_VERSION || CLIENT_VERSION_DEFAULT;
 const STATE_FILE = process.env.CODEX_PROXY_STATE || path.join(PLUGIN_DIR, ".codex-proxy.json");
+const IDENTITIES_DIR = process.env.CODEX_PROXY_ACCOUNTS_DIR || path.join(path.dirname(STATE_FILE), "accounts");
+const PRIMARY_AUTH_FILE = path.resolve(CODEX_HOME, "auth.json");
 const USAGE_JSONL = process.env.CODEX_PROXY_USAGE_JSONL || path.join(PLUGIN_DIR, ".codex-usage.jsonl");
 const USAGE_JSON = process.env.CODEX_PROXY_USAGE_JSON || path.join(PLUGIN_DIR, ".codex-usage.json");
 const LOG_FILE = process.env.CODEX_PROXY_LOG || path.join(PLUGIN_DIR, ".codex-proxy.log");
@@ -405,7 +407,7 @@ function collectAccountFiles() {
   add(path.join(CODEX_HOME, "auth.json"));
   const extraDirs = [];
   if (process.env.CODEX_PROXY_AUTH_DIR) extraDirs.push(...process.env.CODEX_PROXY_AUTH_DIR.split(/[;,]/).map((s) => s.trim()).filter(Boolean));
-  extraDirs.push(path.join(CODEX_HOME, "auths"), path.join(HOME, ".codex-proxy", "accounts"));
+  extraDirs.push(IDENTITIES_DIR, path.join(CODEX_HOME, "auths"), path.join(HOME, ".codex-proxy", "accounts"));
   for (const dir of extraDirs) {
     try {
       for (const name of fs.readdirSync(dir).sort()) {
@@ -425,6 +427,62 @@ function collectAccountFiles() {
   }
   // dedupe paths
   return [...new Set(out)];
+}
+
+function isManagedIdentityFile(file) {
+  try { return path.resolve(path.dirname(file)) === path.resolve(IDENTITIES_DIR); } catch { return false; }
+}
+
+function identityFileFor(acc) {
+  const slug = String(acc.email || acc.label || acc.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "identity";
+  return path.join(IDENTITIES_DIR, `codex-${slug}-${acc.id}.json`);
+}
+
+// Cache one Codex identity into the plugin-managed identities directory (CLIProxyAPI
+// auth-file schema, so it is indistinguishable from a CLIProxyAPI Codex login).
+function cacheIdentity(acc) {
+  try {
+    if (isManagedIdentityFile(acc.file)) return acc.file;
+    fs.mkdirSync(IDENTITIES_DIR, { recursive: true });
+    // Reuse an existing cached file for this identity id (whatever its label was).
+    try {
+      for (const name of fs.readdirSync(IDENTITIES_DIR)) {
+        if (!name.toLowerCase().endsWith(".json")) continue;
+        const f = path.join(IDENTITIES_DIR, name);
+        const p = parseAccountFile(f);
+        if (p && p.id === acc.id) return f;
+      }
+    } catch {}
+    const target = identityFileFor(acc);
+    const raw = {
+      type: "codex",
+      email: acc.email || undefined,
+      id_token: acc.idToken || undefined,
+      access_token: acc.accessToken,
+      refresh_token: acc.refreshToken,
+      account_id: acc.accountId || undefined,
+      last_refresh: new Date().toISOString(),
+      expired: new Date(acc.expiresAt).toISOString(),
+      plan_type: acc.planType || undefined,
+      label: acc.label || undefined,
+      cached_at: new Date().toISOString(),
+    };
+    atomicWriteFile(target, JSON.stringify(raw, null, 2) + "\n");
+    log(`cached identity ${acc.label} -> ${target}`);
+    return target;
+  } catch (e) {
+    log(`cache identity failed: ${e?.message || e}`);
+    return null;
+  }
+}
+
+function importIdentityFile(file) {
+  const abs = path.resolve(String(file || "").trim());
+  const parsed = parseAccountFile(abs);
+  if (!parsed) return { ok: false, file: abs, error: "not a Codex/ChatGPT auth file (needs chatgpt access/refresh tokens)" };
+  const target = cacheIdentity(parsed);
+  if (!target) return { ok: false, file: abs, error: "could not write cached identity" };
+  return { ok: true, file: abs, id: parsed.id, label: parsed.label, target };
 }
 
 function ensureAccountsFresh({ force = false } = {}) {
@@ -449,38 +507,55 @@ function ensureAccountsFresh({ force = false } = {}) {
     // existing account for this file?
     let existing = null;
     for (const acc of accounts.values()) if (acc.file === file) { existing = acc; break; }
-    if (existing && !force && existing.fileStamp === stamp) {
-      if (seenAccounts.has(existing.id)) continue;
-      seenAccounts.add(existing.id);
-      continue;
-    }
-    if (existing && existing.fileStamp !== stamp) {
-      // disk changed (we refreshed it, or Codex logged in again): re-read
-      const parsed = parseAccountFile(file);
-      if (parsed) {
-        adoptFileFields(existing, parsed);
-        existing.fileStamp = stamp;
-        seenAccounts.add(existing.id);
+    if (existing) {
+      if (!force && existing.fileStamp === stamp) {
+        if (!seenAccounts.has(existing.id)) seenAccounts.add(existing.id);
         continue;
       }
-    }
-    if (!existing || force) {
       const parsed = parseAccountFile(file);
       if (!parsed) continue;
-      // dedupe the same OpenAI account across multiple source files (first priority wins:
-      // ~/.codex/auth.json first, then extra dirs, then CLIProxyAPI files)
-      if (seenAccounts.has(parsed.id)) continue;
-      seenAccounts.add(parsed.id);
-      const prev = accounts.get(parsed.id);
-      if (prev) {
-        adoptFileFields(prev, parsed);
-        prev.file = parsed.file;
-        prev.format = parsed.format;
-        prev.fileStamp = parsed.fileStamp;
-      } else {
-        accounts.set(parsed.id, parsed);
-        log(`account loaded: ${parsed.label} (${parsed.planType}) from ${parsed.file}`);
+      if (parsed.id === existing.id) {
+        adoptFileFields(existing, parsed);
+        existing.fileStamp = stamp;
+        if (!seenAccounts.has(existing.id)) seenAccounts.add(existing.id);
+        continue;
       }
+      // The path now holds a different ChatGPT identity (e.g. ~/.codex/auth.json was
+      // switched by logging into another account). Preserve the previous identity in the
+      // plugin's identity cache so both stay usable, then adopt the new one.
+      const cachedTo = cacheIdentity(existing);
+      log(`identity changed in ${path.basename(file)}: cached ${existing.label}${cachedTo ? ` (${path.basename(cachedTo)})` : ""}, now ${parsed.label}`);
+      accounts.delete(existing.id);
+      if (!seenAccounts.has(parsed.id)) {
+        seenAccounts.add(parsed.id);
+        const prev = accounts.get(parsed.id);
+        if (prev) {
+          adoptFileFields(prev, parsed);
+          prev.file = parsed.file;
+          prev.format = parsed.format;
+          prev.fileStamp = parsed.fileStamp;
+        } else {
+          accounts.set(parsed.id, parsed);
+          log(`account loaded: ${parsed.label} (${parsed.planType}) from ${parsed.file}`);
+        }
+      }
+      continue;
+    }
+    const parsed = parseAccountFile(file);
+    if (!parsed) continue;
+    // dedupe the same OpenAI account across multiple source files (first priority wins:
+    // ~/.codex/auth.json first, then extra dirs / cached identities, then CLIProxyAPI files)
+    if (seenAccounts.has(parsed.id)) continue;
+    seenAccounts.add(parsed.id);
+    const prev = accounts.get(parsed.id);
+    if (prev) {
+      adoptFileFields(prev, parsed);
+      prev.file = parsed.file;
+      prev.format = parsed.format;
+      prev.fileStamp = parsed.fileStamp;
+    } else {
+      accounts.set(parsed.id, parsed);
+      log(`account loaded: ${parsed.label} (${parsed.planType}) from ${parsed.file}`);
     }
   }
 }
@@ -728,11 +803,16 @@ function hasRetryableAccount() {
 
 function accountSummary(acc) {
   const q = acc.quota || {};
+  const primary = path.resolve(acc.file) === PRIMARY_AUTH_FILE;
+  const cached = isManagedIdentityFile(acc.file);
   return {
     id: acc.id,
     label: maskEmail(acc.label || acc.email || acc.id),
     plan: acc.planType || q.planType || null,
     source: path.basename(acc.file),
+    sourceKind: primary ? "codex-login" : cached ? "cached-identity" : "file",
+    primary,
+    cached,
     format: acc.format,
     needsLogin: !!acc.needsLogin,
     needsLoginReason: acc.needsLogin ? acc.needsLoginReason : null,
@@ -891,7 +971,7 @@ function loadUsage() {
 }
 
 function emptyAgg() {
-  return { requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0 };
+  return { requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, cacheWrite: 0, total: 0, msSum: 0, ttftSum: 0, ttftN: 0 };
 }
 
 function addAgg(agg, r, sign = 1) {
@@ -902,6 +982,20 @@ function addAgg(agg, r, sign = 1) {
   agg.cached += sign * (Number(r.cached) || 0);
   agg.cacheWrite += sign * (Number(r.cacheWrite) || 0);
   agg.total += sign * (Number(r.total) || 0);
+  agg.msSum += sign * (Number(r.ms) || 0);
+  if (sign > 0 && Number(r.ttftMs) > 0) { agg.ttftSum += Number(r.ttftMs); agg.ttftN += 1; }
+}
+
+function finalizeAgg(agg) {
+  agg.cachedPct = agg.input > 0 ? +((agg.cached / agg.input) * 100).toFixed(2) : 0;
+  agg.avgMs = agg.requests > 0 ? Math.round(agg.msSum / agg.requests) : 0;
+  agg.ttftMs = agg.ttftN > 0 ? Math.round(agg.ttftSum / agg.ttftN) : 0;
+  return agg;
+}
+
+function utcDayStart(now = Date.now()) {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
 }
 
 function addToLifetime(map, r) {
@@ -959,10 +1053,15 @@ function rewriteUsageFile() {
 function usageReport() {
   loadUsage();
   const now = Date.now();
-  const windows = { "24h": 24 * 3600 * 1000, "7d": 7 * 24 * 3600 * 1000, "30d": 30 * 24 * 3600 * 1000, all: Infinity };
-  const out = { updated: now, windows: {}, lifetime: {}, refreshed: usage.refreshed };
-  for (const [name, span] of Object.entries(windows)) {
-    const since = span === Infinity ? 0 : now - span;
+  const sinceMap = {
+    "24u": utcDayStart(now),
+    "24h": now - 24 * 3600 * 1000,
+    "7d": now - 7 * 24 * 3600 * 1000,
+    "30d": now - 30 * 24 * 3600 * 1000,
+    all: 0,
+  };
+  const out = { proxy: "codex-proxy", updated: now, windows: {}, models: {}, lifetime: {}, refreshed: usage.refreshed, identities: accounts.size };
+  for (const [name, since] of Object.entries(sinceMap)) {
     const agg = emptyAgg();
     const perModel = {};
     const perAccount = {};
@@ -976,9 +1075,120 @@ function usageReport() {
       if (!perAccount[ak]) perAccount[ak] = emptyAgg();
       addAgg(perAccount[ak], r, 1);
     }
+    finalizeAgg(agg);
+    for (const v of Object.values(perModel)) finalizeAgg(v);
+    for (const v of Object.values(perAccount)) finalizeAgg(v);
     out.windows[name] = { ...agg, perModel, perAccount };
+    out.models[name] = perModel;
   }
-  out.lifetime = usage.lifetime;
+  const life = {};
+  for (const [m, raw] of Object.entries(usage.lifetime || {})) {
+    const agg = emptyAgg();
+    for (const k of Object.keys(agg)) agg[k] = Number(raw?.[k]) || 0;
+    life[m] = finalizeAgg(agg);
+  }
+  out.lifetime = life;
+  return out;
+}
+
+// ---- time series (dashboard + /usage/series) ------------------------------
+
+function seriesWindowFor(key) {
+  const now = Date.now();
+  switch (key) {
+    case "24u": return { since: utcDayStart(now), bucketMs: 3600000 };
+    case "24h": return { since: now - 24 * 3600000, bucketMs: 3600000 };
+    case "7d": return { since: now - 7 * 24 * 3600000, bucketMs: 6 * 3600000 };
+    case "30d": return { since: now - 30 * 24 * 3600000, bucketMs: 24 * 3600000 };
+    default: {
+      const first = usage.records.length ? usage.records[0].t : now;
+      const span = Math.max(24 * 3600000, now - first);
+      const bucketMs = span > 120 * 24 * 3600000
+        ? Math.ceil(span / 120 / 86400000) * 86400000
+        : 24 * 3600000;
+      return { since: Math.min(first, now), bucketMs };
+    }
+  }
+}
+
+function seriesReport(windowKey = "24h", bucketOverride = 0) {
+  loadUsage();
+  const now = Date.now();
+  const w = seriesWindowFor(windowKey);
+  const bucketMs = Number(bucketOverride) > 0 ? Math.round(Number(bucketOverride)) : w.bucketMs;
+  const since = w.since;
+  const count = Math.max(1, Math.min(240, Math.ceil((now - since) / bucketMs) + 1));
+  const start = Math.floor(since / bucketMs) * bucketMs;
+  const buckets = Array.from({ length: count }, (_, i) => ({
+    t: start + i * bucketMs, requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, tokens: 0, byModel: {},
+  }));
+  for (const r of usage.records) {
+    if (r.t < since) continue;
+    const idx = Math.min(count - 1, Math.floor((r.t - start) / bucketMs));
+    if (idx < 0) continue;
+    const b = buckets[idx];
+    const inp = Number(r.input) || 0;
+    const out = Number(r.output) || 0;
+    b.requests += 1;
+    b.input += inp;
+    b.output += out;
+    b.reasoning += Number(r.reasoning) || 0;
+    b.cached += Number(r.cached) || 0;
+    b.tokens += inp + out;
+    const mk = r.model || "unknown";
+    b.byModel[mk] = (b.byModel[mk] || 0) + inp + out;
+  }
+  return { proxy: "codex-proxy", window: windowKey, since, updated: now, bucketMs, identities: accounts.size, buckets };
+}
+
+// Time-binned usage for the Desktop tab's "Over time" strip: records folded into
+// `binCount` even buckets, each naming its token-dominant model.
+function panelSeriesReport(windowName = "24h", binCount = 36) {
+  loadUsage();
+  const now = Date.now();
+  const starts = {
+    "24u": utcDayStart(now),
+    "24h": now - 24 * 3600000,
+    "7d": now - 7 * 24 * 3600000,
+    "30d": now - 30 * 24 * 3600000,
+  };
+  if (!Object.prototype.hasOwnProperty.call(starts, windowName)) return null;
+  const since = starts[windowName];
+  const bins = Math.max(1, Math.min(120, Math.round(Number(binCount) || 36)));
+  const binMs = Math.max(1, now - since) / bins;
+  const out = { window: windowName, from: since, to: now, binMs, bins: [] };
+  for (let i = 0; i < bins; i++) {
+    out.bins.push({
+      start: since + i * binMs, end: since + (i + 1) * binMs,
+      requests: 0, tokens: 0, input: 0, output: 0, cached: 0, model: null,
+    });
+  }
+  const byModel = new Array(bins);
+  for (const r of usage.records) {
+    if (r.t < since || r.t > now) continue;
+    const bi = Math.min(bins - 1, Math.floor((r.t - since) / binMs));
+    if (bi < 0) continue;
+    const b = out.bins[bi];
+    const inp = Number(r.input) || 0;
+    const outTok = Number(r.output) || 0;
+    const tokens = inp + outTok;
+    b.requests += 1;
+    b.tokens += tokens;
+    b.input += inp;
+    b.output += outTok;
+    b.cached += Number(r.cached) || 0;
+    const models = (byModel[bi] ||= {});
+    const mk = r.model || "unknown";
+    models[mk] = (models[mk] || 0) + tokens;
+  }
+  out.bins.forEach((b, i) => {
+    let best = null;
+    let bestTokens = -1;
+    for (const [m, tokens] of Object.entries(byModel[i] || {})) {
+      if (tokens > bestTokens) { bestTokens = tokens; best = m; }
+    }
+    b.model = best;
+  });
   return out;
 }
 
@@ -2074,17 +2284,63 @@ async function handleRequest(req, res) {
   if (method === "GET" && p === "/status") return sendJson(res, 200, statusReport());
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
+    const list = [...accounts.values()].map(accountSummary);
     return sendJson(res, 200, {
-      accounts: [...accounts.values()].map(accountSummary),
+      accounts: list,
       pins: [...pins].map(([sid, pin]) => ({ session: sid, account: pin.account, ts: pin.ts })),
+      identitiesDir: IDENTITIES_DIR,
+      counts: { total: list.length, cached: list.filter((a) => a.cached).length, primary: list.filter((a) => a.primary).length },
     });
   }
   if (method === "GET" && p === "/usage") return sendJson(res, 200, usageReport());
+  if (method === "GET" && p === "/usage/series") {
+    const win = url.searchParams.get("window") || "24h";
+    const bucket = Number(url.searchParams.get("bucket")) || 0;
+    const bins = Number(url.searchParams.get("bins")) || 0;
+    if (bins > 0) {
+      const report = panelSeriesReport(win, bins);
+      if (!report) return sendJson(res, 400, jsonError(`unknown series window ${win}`, "invalid_request_error"));
+      return sendJson(res, 200, report);
+    }
+    return sendJson(res, 200, seriesReport(win, bucket));
+  }
   if (method === "POST" && (p === "/accounts" || p === "/keys")) {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
     ensureAccountsFresh();
     if (j.reload === true) { ensureAccountsFresh({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
+    // Cache every currently loaded identity into the managed identities directory, so
+    // logging into another ChatGPT account in Codex later never drops this one.
+    if (j.capture === true) {
+      const cached = [];
+      for (const acc of accounts.values()) {
+        if (isManagedIdentityFile(acc.file)) continue;
+        const target = cacheIdentity(acc);
+        if (target) cached.push({ id: acc.id, label: acc.label, file: path.basename(target) });
+      }
+      ensureAccountsFresh({ force: true });
+      return sendJson(res, 200, { ok: true, cached, accounts: [...accounts.values()].map(accountSummary) });
+    }
+    // Import one or more Codex auth files (e.g. copies of ~/.codex/auth.json from other
+    // PCs / Codex homes) into the managed identities directory.
+    if (j.import !== undefined) {
+      const files = Array.isArray(j.import) ? j.import : [j.import];
+      const results = files.map((f) => importIdentityFile(f));
+      ensureAccountsFresh({ force: true });
+      return sendJson(res, 200, { ok: results.every((r) => r.ok), results, accounts: [...accounts.values()].map(accountSummary) });
+    }
+    // Remove a cached identity (never the live ~/.codex/auth.json or an external file).
+    if (typeof j.remove === "string") {
+      const acc = [...accounts.values()].find((a) => a.id === j.remove || a.label === j.remove);
+      if (!acc) return sendJson(res, 404, jsonError(`account ${j.remove} not found`, "invalid_request_error"));
+      if (!isManagedIdentityFile(acc.file)) return sendJson(res, 400, jsonError("only cached identities can be removed; delete the original auth file instead", "invalid_request_error"));
+      try { fs.unlinkSync(acc.file); } catch {}
+      accounts.delete(acc.id);
+      for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
+      saveStateNow();
+      ensureAccountsFresh({ force: true });
+      return sendJson(res, 200, { ok: true, removed: acc.id, accounts: [...accounts.values()].map(accountSummary) });
+    }
     if (j.refresh === true) {
       const results = [];
       for (const acc of accounts.values()) {
@@ -2334,6 +2590,7 @@ export const CodexRpc = {
   methods: {
     status: { input: rpcSchema, output: rpcSchema },
     usage: { input: rpcSchema, output: rpcSchema },
+    series: { input: rpcSchema, output: rpcSchema },
     accounts: { input: rpcSchema, output: rpcSchema },
   },
 };
@@ -2348,6 +2605,10 @@ export default {
         await ctx.rpc.register(CodexRpc, {
           status: async () => jsonSafe(statusReport()),
           usage: async () => jsonSafe(usageReport()),
+          series: async (input) => {
+            const report = panelSeriesReport(input?.window, input?.bins);
+            return report ? jsonSafe(report) : {};
+          },
           accounts: async () => {
             ensureAccountsFresh();
             return jsonSafe({ accounts: [...accounts.values()].map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })) });
@@ -2384,6 +2645,11 @@ export const __test = {
   parseAccountFile,
   modelDisplayInfo,
   normalizeCatalogModels,
+  usageReport,
+  seriesReport,
+  panelSeriesReport,
+  statusReport,
+  finalizeAgg,
 };
 
 const isMain = (() => {

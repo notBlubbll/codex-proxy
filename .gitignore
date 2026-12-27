@@ -6,6 +6,9 @@
 .codex-models.json
 *.tmp
 
+# Cached Codex/ChatGPT identities (tokens — never commit)
+accounts/
+
 node_modules/
 
 # OpenCode automation checkpoint (local only)
