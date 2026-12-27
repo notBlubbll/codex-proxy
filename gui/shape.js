@@ -46,6 +46,7 @@ function accountRows(status, now) {
     const secondary = q.secondaryUsedPercent != null ? num(q.secondaryUsedPercent) : null;
     const primaryResetAt = q.primaryResetAt != null ? num(q.primaryResetAt) : 0;
     const secondaryResetAt = q.secondaryResetAt != null ? num(q.secondaryResetAt) : 0;
+    const local = (a && a.localUsage) || {};
     const windows = [];
     if (primary != null) {
       windows.push({
@@ -55,6 +56,10 @@ function accountRows(status, now) {
         resetAt: primaryResetAt,
         resetSec: primaryResetAt > 0 ? Math.max(0, Math.round((primaryResetAt - at) / 1000)) : 0,
       });
+    } else {
+      // Plan quota unknown (e.g. OpenCode token-sharing OAuth): fall back to the
+      // local tokens this account used through codex-proxy in the last 5 hours.
+      windows.push({ id: "fiveHour", label: "5-hour", pct: null, tokens: num(local.tokens5h), resetAt: 0, resetSec: 0, local: true });
     }
     if (secondary != null) {
       windows.push({
@@ -64,6 +69,8 @@ function accountRows(status, now) {
         resetAt: secondaryResetAt,
         resetSec: secondaryResetAt > 0 ? Math.max(0, Math.round((secondaryResetAt - at) / 1000)) : 0,
       });
+    } else {
+      windows.push({ id: "week", label: "Weekly", pct: null, tokens: num(local.tokens7d), resetAt: 0, resetSec: 0, local: true });
     }
     return {
       id: String((a && a.id) || ""),

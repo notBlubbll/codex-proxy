@@ -164,20 +164,27 @@ function buildQuotaBlocks(env, view, pal, v, innerW) {
   const blockW = Math.max(96, Math.floor((innerW - 6) / 2) - 20);
   const blocks = v.quotaBlocks.map((w) => {
     const has = w.pct != null;
+    const local = !has && w.tokens != null;
     const pct = has ? Math.max(0, Math.min(100, Number(w.pct) || 0)) : 0;
+    const tokens = Number(w.tokens) || 0;
+    const frac = has ? pct / 100 : local ? Math.min(1, tokens / 1_000_000) : 0;
     const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
     const resetText = has && w.resetSec > 0 ? `resets in ${fmt.fmtCountdown(w.resetSec)}` : "no quota data yet";
-    const sub = [w.account || null, resetText].filter(Boolean).join(" · ");
-    const help = has ? `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}` : `${w.account || "identity"} · ${w.label}: no quota data yet — Codex reports it after a request or via a Codex login`;
+    const sub = [w.account || null, local ? `local ${w.id === "fiveHour" ? "5h" : "7d"} tokens` : resetText].filter(Boolean).join(" · ");
+    const help = has
+      ? `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}`
+      : local
+        ? `${w.account || "identity"} · ${w.label}: ${fmt.fmtTokens(tokens)} local tokens used in the last ${w.id === "fiveHour" ? "5 hours" : "7 days"} (plan quota not available for this credential yet)`
+        : `${w.account || "identity"} · ${w.label}: no quota data yet`;
     return ui.col(
       { key: `quota-block-${w.id}`, grow: 1, minW: 0, gap: 5, px: 10, py: 8, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help },
       [
         ui.row({ w: "full", gap: 6, align: "center" }, [
           ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
           ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
-          ui.text(has ? fmt.fmtPct(pct) : "—", { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
+          ui.text(has ? fmt.fmtPct(pct) : local ? `${fmt.fmtTokens(tokens)} tok` : "—", { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
         ]),
-        miniBar(blockW, has ? Math.round((pct / 100) * blockW) : 0, fill, has ? 1 : 0.35),
+        miniBar(blockW, Math.round(frac * blockW), fill, has || local ? 1 : 0.35),
         ui.text(sub, { ...TINY, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
       ],
     );
@@ -189,14 +196,21 @@ function buildQuotaBlocks(env, view, pal, v, innerW) {
 // threshold-coloured track, percentage. Mirrors the top-of-tab Prism blocks.
 function accountInlineBar(key, label, w, barW) {
   const has = !!(w && w.pct != null);
+  const local = !has && !!(w && w.tokens != null);
   const pct = has ? Math.max(0, Math.min(100, Number(w.pct) || 0)) : 0;
+  const tokens = local ? Number(w.tokens) || 0 : 0;
+  const frac = has ? pct / 100 : local ? Math.min(1, tokens / 1_000_000) : 0;
   const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
   const resetText = has && w.resetSec > 0 ? ` · resets in ${fmt.fmtCountdown(w.resetSec)}` : "";
-  const help = has ? `${w.label} quota: ${fmt.fmtPct(pct)} used${resetText}` : `${label}: quota appears after the first request`;
+  const help = has
+    ? `${w.label} quota: ${fmt.fmtPct(pct)} used${resetText}`
+    : local
+      ? `${w.label}: ${fmt.fmtTokens(tokens)} local tokens used in the last ${label === "5h" ? "5 hours" : "7 days"} (plan quota not available yet)`
+      : `${label}: quota appears after the first request`;
   return ui.row({ key, grow: 1, minW: 0, gap: 5, align: "center", help }, [
     ui.text(label, { ...TINY, tabular: true, color: "text-faint", noWrap: true }),
-    miniBar(barW, has ? Math.round((pct / 100) * barW) : 0, fill, has ? 1 : 0.35),
-    rText(has ? fmt.fmtPct(pct) : "—", 34, { ...TINY, tabular: true, color: has ? "text-muted" : "text-faint", noWrap: true }),
+    miniBar(barW, Math.round(frac * barW), fill, has || local ? 1 : 0.35),
+    rText(has ? fmt.fmtPct(pct) : local ? fmt.fmtTokens(tokens) : "—", 34, { ...TINY, tabular: true, color: has || local ? "text-muted" : "text-faint", noWrap: true }),
   ]);
 }
 

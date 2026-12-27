@@ -835,7 +835,13 @@ async function addAccount() {
   try {
     return await startOpenCodeOAuth();
   } catch (e) {
-    log(`OpenCode OAuth start failed (${e?.message || e}); falling back to codex login`);
+    log(`OpenCode OAuth start failed (${e?.message || e}); falling back to emulated Codex OAuth`);
+    if (!process.env.CODEX_PROXY_CODEX_BIN) {
+      try {
+        const r = await startCodexOAuthFlow("account");
+        return { ...r, message: `OpenCode OAuth unavailable (${e?.message || e}); ${r.message}` };
+      } catch (e2) { log(`emulated Codex OAuth failed to start: ${e2?.message || e2}`); }
+    }
     const fallback = startCodexLogin();
     if (fallback.started) fallback.message = `OpenCode OAuth failed (${e?.message || e}); started Codex CLI login instead.`;
     return fallback;
@@ -1082,20 +1088,23 @@ class RefreshError extends Error {
   }
 }
 
-async function performRefresh(acc) {
+async function performRefresh(acc, { skipAdopt = false } = {}) {
   // Someone else (Codex CLI/app) may have refreshed this file already: adopt it first.
-  try {
-    const parsed = parseAccountFile(acc.file);
-    if (parsed && parsed.accessToken && parsed.accessToken !== acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
-      adoptFileFields(acc, parsed);
-      log(`adopted externally refreshed token for ${acc.label}`);
-      return acc.accessToken;
-    }
-    if (parsed && parsed.accessToken === acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
-      acc.expiresAt = parsed.expiresAt;
-      return acc.accessToken;
-    }
-  } catch {}
+  // A forced refresh (e.g. after a 401) skips this and really hits the token endpoint.
+  if (!skipAdopt) {
+    try {
+      const parsed = parseAccountFile(acc.file);
+      if (parsed && parsed.accessToken && parsed.accessToken !== acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
+        adoptFileFields(acc, parsed);
+        log(`adopted externally refreshed token for ${acc.label}`);
+        return acc.accessToken;
+      }
+      if (parsed && parsed.accessToken === acc.accessToken && parsed.expiresAt > Date.now() + 30_000) {
+        acc.expiresAt = parsed.expiresAt;
+        return acc.accessToken;
+      }
+    } catch {}
+  }
   if (!acc.refreshToken) {
     throw new RefreshError(`account ${acc.label} has no refresh_token; sign in again with codex login`, { code: "refresh_token_missing", fatal: true });
   }
@@ -1174,7 +1183,7 @@ async function getFreshToken(acc, { force = false } = {}) {
   if (!force && acc.accessToken && acc.expiresAt > Date.now() + REFRESH_MARGIN_MS) return acc.accessToken;
   let p = refreshing.get(acc.id);
   if (!p) {
-    p = performRefresh(acc).finally(() => refreshing.delete(acc.id));
+    p = performRefresh(acc, { skipAdopt: force }).finally(() => refreshing.delete(acc.id));
     refreshing.set(acc.id, p);
   }
   try {
@@ -1237,11 +1246,16 @@ function applySavedQuota(acc) {
 // Codex login accounts can read plan usage directly from ChatGPT's wham/usage
 // endpoint (the same data the official client's /status shows). This gives the
 // 5-hour and weekly windows even before a request has passed through.
-const WHAM_USAGE_URL = process.env.CODEX_PROXY_USAGE_URL || "https://chatgpt.com/backend-api/wham/usage";
+const WHAM_USAGE_URL = process.env.CODEX_PROXY_USAGE_URL === undefined
+  ? "https://chatgpt.com/backend-api/wham/usage"
+  : process.env.CODEX_PROXY_USAGE_URL;
 const whamState = (globalThis.__codexProxyWham ||= { last: new Map() });
 
 async function refreshWhamQuota(acc) {
-  if (!acc || acc.format === "opencode" || !acc.email || acc.needsLogin) return;
+  if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return;
+  // Token-sharing access tokens (api.openai.com audience) cannot read wham/usage;
+  // legacy Codex OAuth credentials (file or OpenCode chatgpt-browser/headless) can.
+  if (!acc || isTokenSharingAccount(acc) || !acc.email || acc.needsLogin) return;
   const last = whamState.last.get(acc.id) || 0;
   if (Date.now() - last < 60_000) return;
   whamState.last.set(acc.id, Date.now());
@@ -1255,8 +1269,23 @@ async function refreshWhamQuota(acc) {
       Version: CLIENT_VERSION,
     };
     if (acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
-    const res = await fetch(WHAM_USAGE_URL, { headers, signal: AbortSignal.timeout(15000) });
-    if (!res.ok) return;
+    let res = await fetch(WHAM_USAGE_URL, { headers, signal: AbortSignal.timeout(15000) });
+    if (res.status === 401) {
+      // Access token may have been revoked even though its JWT exp is still in the
+      // future — force a real refresh-token exchange once, then retry.
+      try {
+        const fresh = await getFreshToken(acc, { force: true });
+        headers.Authorization = `Bearer ${fresh}`;
+        res = await fetch(WHAM_USAGE_URL, { headers, signal: AbortSignal.timeout(15000) });
+      } catch (e) {
+        log(`wham usage 401 refresh failed for ${acc.label}: ${e?.message || e}`);
+        return;
+      }
+    }
+    if (!res.ok) {
+      log(`wham usage HTTP ${res.status} for ${acc.label}`);
+      return;
+    }
     const j = await res.json().catch(() => null);
     const rl = j && j.rate_limit;
     if (!rl) return;
@@ -1296,8 +1325,175 @@ async function refreshWhamQuota(acc) {
   }
 }
 
+// Emulate the Codex (legacy) OAuth login through OpenCode's own built-in
+// "Codex browser (legacy)" integration method so a token-sharing-only account
+// gets a legacy Codex credential whose access token CAN read wham/usage plan
+// quota. Runs once per email (15 min throttle) when quota is missing.
+const legacyQuotaOAuth = (globalThis.__codexProxyLegacyQuota ||= new Map());
+
+// Emulated Codex OAuth: the exact Codex CLI flow (client app_EMoamEEZ73f0CkXaXp7hrann,
+// scopes openid profile email offline_access api.connectors.read api.connectors.invoke,
+// PKCE S256, local callback on 127.0.0.1:1455/1457, originator codex_cli_rs) run by
+// the plugin itself — Codex does NOT need to be installed. The resulting credential
+// is a full Codex login: it can read wham/usage plan quota and call the Codex backend.
+const CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
+const CODEX_OAUTH_AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
+const CODEX_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token";
+const CODEX_OAUTH_SCOPES = "openid profile email offline_access api.connectors.read api.connectors.invoke";
+const codexOAuthPending = (globalThis.__codexProxyCodexOAuth ||= { server: null, timer: null });
+
+async function startCodexOAuthFlow(purpose = "account") {
+  // Replace any previous pending callback listener.
+  try { codexOAuthPending.server?.close?.(); } catch {}
+  if (codexOAuthPending.timer) { clearTimeout(codexOAuthPending.timer); codexOAuthPending.timer = null; }
+  const verifier = crypto.randomBytes(48).toString("base64url");
+  const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+  const state = crypto.randomBytes(24).toString("base64url");
+  const listen = (port) => new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(port, "127.0.0.1", () => resolve(s));
+  });
+  let server = null;
+  let port = 0;
+  for (const p of [1455, 1457]) {
+    try { server = await listen(p); port = p; break; } catch {}
+  }
+  if (!server) throw new Error("Codex OAuth callback ports 1455 and 1457 are both in use");
+  codexOAuthPending.server = server;
+  const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
+  let resolveDone;
+  const done = new Promise((resolve) => { resolveDone = resolve; });
+  let settled = false;
+  const finish = (result) => {
+    if (settled) return;
+    settled = true;
+    if (codexOAuthPending.timer) { clearTimeout(codexOAuthPending.timer); codexOAuthPending.timer = null; }
+    try { server.close(); } catch {}
+    if (codexOAuthPending.server === server) codexOAuthPending.server = null;
+    if (result.ok) {
+      ensureAccountsFresh({ force: true });
+      refreshAllQuotas().catch(() => {});
+    }
+    resolveDone(result);
+  };
+  server.on("request", async (req, res) => {
+    let u;
+    try { u = new URL(req.url || "/", redirectUri); } catch { res.writeHead(400).end("Bad request"); return; }
+    if (u.pathname !== "/auth/callback") { res.writeHead(404).end("Not found"); return; }
+    const err = u.searchParams.get("error_description") || u.searchParams.get("error");
+    const code = u.searchParams.get("code");
+    if (err || !code || u.searchParams.get("state") !== state) {
+      const msg = err || (code ? "Invalid OAuth state" : "Missing authorization code");
+      res.writeHead(400, { "Content-Type": "text/html" }).end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Sign-in failed</h2><p>${msg}</p></body></html>`);
+      finish({ ok: false, error: msg });
+      return;
+    }
+    try {
+      const tokenRes = await fetch(CODEX_OAUTH_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          client_id: CODEX_OAUTH_CLIENT_ID,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        }).toString(),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await tokenRes.text().catch(() => "");
+      let j = null;
+      try { j = JSON.parse(text); } catch {}
+      if (!tokenRes.ok || !j?.access_token || !j?.refresh_token) throw new Error(`token exchange failed (${tokenRes.status}): ${text.slice(0, 200)}`);
+      const idClaims = decodeJwtClaims(j.id_token) || {};
+      const atClaims = decodeJwtClaims(j.access_token) || {};
+      const authInfo = idClaims["https://api.openai.com/auth"] || atClaims["https://api.openai.com/auth"] || {};
+      const accountId = authInfo.chatgpt_account_id || "";
+      const email = idClaims.email || atClaims.email || "";
+      const plan = authInfo.chatgpt_plan_type || "free";
+      const expMs = Number(atClaims.exp) ? Number(atClaims.exp) * 1000 : Date.now() + (Number(j.expires_in) || 3600) * 1000;
+      fs.mkdirSync(IDENTITIES_DIR, { recursive: true });
+      const target = path.join(IDENTITIES_DIR, `codex-oauth-${sha1hex(accountId || email || String(Date.now())).slice(0, 10)}.json`);
+      const raw = {
+        type: "codex",
+        email,
+        id_token: j.id_token,
+        access_token: j.access_token,
+        refresh_token: j.refresh_token,
+        account_id: accountId,
+        last_refresh: new Date().toISOString(),
+        expired: new Date(expMs).toISOString(),
+        plan_type: plan,
+        label: email,
+        oauth_emulated: "codex",
+      };
+      atomicWriteFile(target, JSON.stringify(raw, null, 2) + "\n");
+      log(`emulated Codex OAuth complete: ${email || accountId} (${plan}) -> ${path.basename(target)}`);
+      res.writeHead(200, { "Content-Type": "text/html" }).end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Signed in</h2><p>${email || "ChatGPT account"} added to codex-proxy. You can close this tab.</p></body></html>`);
+      finish({ ok: true, file: target, email, accountId, plan });
+    } catch (e) {
+      const msg = String(e?.message || e);
+      log(`emulated Codex OAuth token exchange failed: ${msg}`);
+      res.writeHead(500, { "Content-Type": "text/html" }).end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Sign-in failed</h2><p>${msg}</p></body></html>`);
+      finish({ ok: false, error: msg });
+    }
+  });
+  codexOAuthPending.timer = setTimeout(() => finish({ ok: false, error: "Codex OAuth timed out" }), 5 * 60 * 1000);
+  codexOAuthPending.timer.unref?.();
+  const authUrl = `${CODEX_OAUTH_AUTHORIZE_URL}?${new URLSearchParams({
+    response_type: "code",
+    client_id: CODEX_OAUTH_CLIENT_ID,
+    redirect_uri: redirectUri,
+    scope: CODEX_OAUTH_SCOPES,
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    id_token_add_organizations: "true",
+    codex_cli_simplified_flow: "true",
+    state,
+    originator: "codex_cli_rs",
+    prompt: "select_account",
+  }).toString()}`;
+  openExternalUrl(authUrl);
+  log(`started emulated Codex OAuth (${purpose}) on 127.0.0.1:${port}`);
+  done.then((r) => { if (!r.ok) log(`emulated Codex OAuth ended: ${r.error}`); });
+  return {
+    ok: true, started: true, via: "codex-oauth", url: authUrl, port,
+    message: "Codex sign-in opened in your browser — the account and its 5h/Weekly usage appear automatically.",
+  };
+}
+
+async function startLegacyCodexOAuth() {
+  return startCodexOAuthFlow("quota");
+}
+
+async function maybeStartLegacyQuotaOAuth() {
+  if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return;
+  const vis = visibleAccounts();
+  const target = vis.find((a) => a.active) || vis[0];
+  if (!target || !target.email) return;
+  const emailKey = String(target.email).toLowerCase();
+  const hasLegacy = [...accounts.values()].some((a) => String(a.email || "").toLowerCase() === emailKey && !isTokenSharingAccount(a));
+  if (hasLegacy) return;
+  if (codexOAuthPending.server) return; // a sign-in is already waiting in the browser
+  // Persisted quota (e.g. from a previous emulated login that was logged out) is
+  // shown as-is, but only a legacy credential can refresh it — re-acquire one
+  // once the snapshot goes stale.
+  const q = target.quota;
+  if (q && q.primaryUsedPercent != null && Date.now() - (Number(q.updatedAt) || 0) < 5 * 60 * 1000) return;
+  const last = legacyQuotaOAuth.get(emailKey) || 0;
+  if (Date.now() - last < 15 * 60 * 1000) return;
+  legacyQuotaOAuth.set(emailKey, Date.now());
+  try {
+    await startLegacyCodexOAuth();
+  } catch (e) {
+    log(`legacy Codex OAuth for quota failed: ${e?.message || e}`);
+  }
+}
+
 async function refreshAllQuotas() {
-  await Promise.allSettled([...accounts.values()].filter((a) => a.format !== "opencode" && !a.needsLogin).map((a) => refreshWhamQuota(a)));
+  await Promise.allSettled([...accounts.values()].filter((a) => !isTokenSharingAccount(a) && !a.needsLogin).map((a) => refreshWhamQuota(a)));
+  await maybeStartLegacyQuotaOAuth();
 }
 
 function usableAccount(acc, now = Date.now()) {
@@ -1412,11 +1608,37 @@ function hasRetryableAccount() {
   return false;
 }
 
+// Local tokens this account used through codex-proxy in the last 5h / 7d. Used
+// as the quota-bar fallback for OpenCode token-sharing credentials, whose access
+// tokens cannot read ChatGPT's wham/usage plan-quota endpoint.
+function localUsageFor(acc) {
+  loadUsage();
+  const now = Date.now();
+  const email = String(acc?.email || "").trim().toLowerCase();
+  const id = acc?.id;
+  let tokens5h = 0, requests5h = 0, tokens7d = 0, requests7d = 0;
+  for (const r of usage.records) {
+    const match = r.account === id || (email && String(r.accountLabel || "").trim().toLowerCase() === email);
+    if (!match) continue;
+    const age = now - r.t;
+    if (age > 7 * 24 * 3600 * 1000) continue;
+    const toks = (Number(r.input) || 0) + (Number(r.output) || 0);
+    tokens7d += toks;
+    requests7d += 1;
+    if (age <= 5 * 3600 * 1000) { tokens5h += toks; requests5h += 1; }
+  }
+  return { tokens5h, requests5h, tokens7d, requests7d };
+}
+
 function accountSummary(acc) {
   const q = acc.quota || {};
   const isOpenCode = acc.format === "opencode";
   const primary = !isOpenCode && path.resolve(acc.file) === PRIMARY_AUTH_FILE;
   const cached = !isOpenCode && isManagedIdentityFile(acc.file);
+  const vis = visibleAccounts();
+  const effectiveActiveId = activeAccount.id && vis.some((a) => a.id === activeAccount.id)
+    ? activeAccount.id
+    : (vis[0] ? vis[0].id : null);
   return {
     id: acc.id,
     label: maskEmail(acc.label || acc.email || acc.id),
@@ -1425,7 +1647,7 @@ function accountSummary(acc) {
     sourceKind: isOpenCode ? "opencode-oauth" : primary ? "codex-login" : cached ? "cached-identity" : "file",
     primary,
     cached,
-    active: activeAccount.id === acc.id,
+    active: acc.id === effectiveActiveId,
     opencode: isOpenCode,
     opencodeMethod: isOpenCode ? (acc.opencodeMethod || null) : null,
     format: acc.format,
@@ -1449,6 +1671,7 @@ function accountSummary(acc) {
     } : null,
     liveSessions: liveSessionCount(acc.id),
     lastUsedAt: acc.lastUsedAt || 0,
+    localUsage: localUsageFor(acc),
   };
 }
 

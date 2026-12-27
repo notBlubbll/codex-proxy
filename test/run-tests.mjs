@@ -447,6 +447,7 @@ async function startProxy(mockPort, extraEnv = {}) {
     CODEX_PROXY_LOG: path.join(dir, "proxy.log"),
     CODEX_PROXY_STDERR: "0",
     CODEX_PROXY_QUIET: "1",
+    CODEX_PROXY_USAGE_URL: "off",
     ...extraEnv,
   };
   delete env.CODEX_PROXY_AUTH_FILES;

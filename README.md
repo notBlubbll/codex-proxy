@@ -35,7 +35,8 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 - You do **not** need a new Gmail address for each one: Gmail plus-addressing gives you unlimited
   separate ChatGPT accounts on a single mailbox — `yourname+key1@gmail.com`, `yourname+key2@gmail.com`,
   … where the `+xyz` part can be anything you want (e.g. `key1`, `key2`). Each alias is its own
-  account; sign in to each one in Codex once and codex-proxy caches them as separate identities.
+  account; sign in to each one once (**Add account** or Codex) and codex-proxy caches them as separate
+  identities.
 - The Gmail `+xyz` trick might not work (ChatGPT may reject or merge plus-addressed signups); if it
   doesn't, **https://addy.io** works for creating separate aliases/accounts.
 
@@ -47,8 +48,12 @@ https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 > dashboard. Native OpenCode OAuth works fine on its own, but it won't offer the dashboard, usage
 > tracking or smart routing.
 
-**1. Install Codex and sign in once (per ChatGPT account).** Codex is the only thing that talks to
-OpenAI; codex-proxy reuses its login.
+**1. Sign in once per ChatGPT account — Codex itself is optional.** The easiest way: install the
+plugin (step 2), open the **Codex** dashboard tab and click **Add account**. codex-proxy runs an
+**emulated Codex OAuth** sign-in in your browser with all of Codex's permissions (client
+`app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read
+api.connectors.invoke`) — **Codex does not need to be installed**. If you already use Codex, the
+plugin also reads its login from `~/.codex/auth.json` automatically:
 
 - **ChatGPT desktop app (includes Codex):** download and install it from
   **https://chatgpt.com/download/** (Windows, macOS, Linux), start the app, sign in with your ChatGPT
@@ -58,7 +63,11 @@ OpenAI; codex-proxy reuses its login.
   (`codex login --device-auth` if you have no browser handy). Check with `codex login status` — it
   should say `Logged in using ChatGPT`.
 
-Either way, Codex saves the login in **`~/.codex/auth.json`**. That file is all codex-proxy needs.
+Codex (when installed) saves its login in **`~/.codex/auth.json`**, which codex-proxy reads
+automatically. Accounts added through **Add account** are saved as cached identities in `accounts/`
+(the emulated Codex OAuth credential has full Codex permissions, so it can also read the 5-hour /
+weekly plan usage from `wham/usage`); OpenCode's own "Sign in with ChatGPT" OAuth connections are
+mirrored too.
 
 > **Tip:** if Codex models are restricted for your workspace, enable **All Open Source Software (OSS)**
 > under External access: **https://admin.openai.com/external-access**. The workspace-specific page
@@ -185,7 +194,16 @@ never loses the previous one:
   `auth.openai.com` authorization URL in your browser, and polls OpenCode's attempt status. OpenCode
   stores the resulting credential in its own credential store; the new account appears in Accounts
   automatically as an `opencode` identity. If OpenCode's OAuth endpoint is unavailable it falls back
-  to starting `codex login` (or sign in with the ChatGPT/Codex app).
+  to the **emulated Codex OAuth** flow below (no Codex install needed).
+- **Emulated Codex OAuth (full Codex permissions)** — for 5h/weekly plan usage on token-sharing-only
+  accounts, codex-proxy runs the Codex CLI OAuth flow itself: client `app_EMoamEEZ73f0CkXaXp7hrann`,
+  scopes `openid profile email offline_access api.connectors.read api.connectors.invoke`, PKCE S256,
+  local callback on `127.0.0.1:1455` (fallback `1457`), `originator=codex_cli_rs`. It is triggered
+  automatically (once per email, 15-min throttle) when the active account is token-sharing, has no
+  legacy Codex credential, and its plan quota is missing or stale (older than 5 minutes), and can
+  also be used as the Add account fallback — **Codex does not need to be installed**. The resulting
+  credential is a full Codex login saved in `accounts/` and is used to read `wham/usage`; until it
+  exists the dashboard shows the account's local 5h/7d token counts instead.
 - **Logout** — every row in the Accounts section has a **Logout** button (or call
   `POST /accounts {"logout": "<account-id>"}`). For `opencode` identities it revokes the token and
   deletes the credential through OpenCode's `/api/credential/<id>` endpoint; for cached identities it
