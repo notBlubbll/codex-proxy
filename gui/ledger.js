@@ -145,7 +145,7 @@ function accountStatus(a) {
 function accountHelp(a) {
   const bits = [a.label];
   if (a.plan) bits.push(`plan ${a.plan}`);
-  bits.push(a.primary ? "live Codex login" : a.cached ? "cached identity" : a.source || "file");
+  bits.push(a.opencode ? "OpenCode ChatGPT OAuth" : a.primary ? "live Codex login" : a.cached ? "cached identity" : a.source || "file");
   if (a.primaryUsed != null) bits.push(`5h window ${Math.round(a.primaryUsed)}% used`);
   if (a.secondaryUsed != null) bits.push(`weekly window ${Math.round(a.secondaryUsed)}% used`);
   if (a.primaryResetAt) bits.push(`5h resets in ${fmt.fmtCountdown((a.primaryResetAt - Date.now()) / 1000)}`);
@@ -194,17 +194,22 @@ function buildAccounts(env, view, pal, v, innerW) {
     v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
-      const tag = a.primary ? "live" : a.cached ? "cached" : (a.source || "file");
+      const tag = a.primary ? "live" : a.opencode ? "opencode" : a.cached ? "cached" : (a.source || "file");
       const quotaText = a.windows.map((w) => `${w.label} ${fmt.fmtPct(w.pct)}`).join(" · ");
       const sub = [a.plan ? a.plan : null, tag, quotaText || null].filter(Boolean).join(" · ");
+      const logoutBtn = ui.row(
+        { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${a.label}`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
+        [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
+      );
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
-      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 34, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
+      rows.push(ui.row({ key: `account-${a.id}`, w: "full", h: 36, px: 12, gap: 8, align: "center", help: accountHelp(a) }, [
         ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
         ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
           ui.text(a.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
           ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
         ]),
-        rText(accountStatus(a), 92, { ...MICRO, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
+        rText(accountStatus(a), 78, { ...MICRO, tabular: true, color: bad ? "icon-weak" : busy ? "text-muted" : "text-faint", noWrap: true }),
+        logoutBtn,
       ]));
     });
   }

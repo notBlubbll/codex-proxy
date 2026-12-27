@@ -41,7 +41,7 @@
 
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -54,6 +54,9 @@ const LISTEN_HOST = "127.0.0.1";
 const PORT_DEFAULT = 17340;
 const UPSTREAM_DEFAULT = "https://chatgpt.com/backend-api/codex";
 const TOKEN_URL_DEFAULT = "https://auth.openai.com/oauth/token";
+const OPENCODE_UPSTREAM_DEFAULT = "https://api.openai.com/v1";
+const OPENCODE_TOKEN_URL_DEFAULT = "https://auth.openai.com/api/accounts/oauth/token";
+const OPENCODE_REVOKE_URL_DEFAULT = "https://auth.openai.com/api/accounts/oauth/revoke";
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const ORIGINATOR = "codex-tui";
 const USER_AGENT_DEFAULT = "codex-tui/0.154.0 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.154.0)";
@@ -63,7 +66,10 @@ const RESPONSES_PACKAGE = "@opencode/ai/providers/openai-compatible/responses";
 const HOME = os.homedir();
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
 const UPSTREAM_BASE = (process.env.CODEX_PROXY_UPSTREAM || UPSTREAM_DEFAULT).replace(/\/+$/, "");
+const OPENCODE_UPSTREAM = (process.env.CODEX_PROXY_OPENCODE_UPSTREAM || OPENCODE_UPSTREAM_DEFAULT).replace(/\/+$/, "");
 const TOKEN_URL = process.env.CODEX_PROXY_TOKEN_URL || TOKEN_URL_DEFAULT;
+const OPENCODE_TOKEN_URL = process.env.CODEX_PROXY_OPENCODE_TOKEN_URL || OPENCODE_TOKEN_URL_DEFAULT;
+const OPENCODE_REVOKE_URL = process.env.CODEX_PROXY_OPENCODE_REVOKE_URL || OPENCODE_REVOKE_URL_DEFAULT;
 const CLIENT_VERSION = process.env.CODEX_PROXY_CLIENT_VERSION || CLIENT_VERSION_DEFAULT;
 const STATE_FILE = process.env.CODEX_PROXY_STATE || path.join(PLUGIN_DIR, ".codex-proxy.json");
 const IDENTITIES_DIR = process.env.CODEX_PROXY_ACCOUNTS_DIR || path.join(path.dirname(STATE_FILE), "accounts");
@@ -526,7 +532,7 @@ function startCodexLogin() {
   ensureAccountsFresh();
   const cached = [];
   for (const acc of accounts.values()) {
-    if (isManagedIdentityFile(acc.file)) continue;
+    if (acc.format === "opencode" || isManagedIdentityFile(acc.file)) continue;
     const target = cacheIdentity(acc);
     if (target) cached.push({ id: acc.id, label: acc.label, file: path.basename(target) });
   }
@@ -555,6 +561,338 @@ function startCodexLogin() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// OpenCode integration piggyback: the built-in "Sign in with ChatGPT" OAuth
+// (integration "openai", method "chatgpt-token-sharing") and its credential
+// store. Add account starts the very same flow as OpenCode's own Add OAuth
+// button (via the OpenCode server's /api/integration/openai/connect/oauth),
+// token-sharing credentials are resolved live through
+// ctx.integration.connection.resolve() (so OpenCode refreshes them itself), and
+// logout deletes the credential through OpenCode's /api/credential endpoint.
+// ---------------------------------------------------------------------------
+
+function readOpenCodeService() {
+  const candidates = [];
+  if (process.env.CODEX_PROXY_OPENCODE_SERVICE_FILE) candidates.push(process.env.CODEX_PROXY_OPENCODE_SERVICE_FILE);
+  const stateHome = process.env.XDG_STATE_HOME || path.join(HOME, ".local", "state");
+  candidates.push(path.join(stateHome, "opencode", "service.json"));
+  for (const file of candidates) {
+    const j = safeParseJson((() => { try { return fs.readFileSync(file, "utf8"); } catch { return null; } })());
+    if (isPlainObject(j) && typeof j.url === "string" && typeof j.password === "string" && j.url) {
+      return { url: j.url.replace(/\/+$/, ""), password: j.password, file };
+    }
+  }
+  return null;
+}
+
+function opencodeLocationQuery(directory) {
+  try {
+    const dir = directory !== undefined ? directory : globalThis.__codexProxyPluginCtx?.location?.directory;
+    return dir ? `location[directory]=${encodeURIComponent(dir)}` : "";
+  } catch { return ""; }
+}
+
+async function opencodeApiRequest(method, pathname, body, timeoutMs = 15000) {
+  const svc = readOpenCodeService();
+  if (!svc) throw new Error("OpenCode service not found (service.json)");
+  const headers = { Authorization: "Basic " + Buffer.from(`opencode:${svc.password}`).toString("base64") };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(svc.url + pathname, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text().catch(() => "");
+  let json = null;
+  try { json = JSON.parse(text); } catch {}
+  if (!res.ok) {
+    const msg = (json && (json.message || json.error || json._tag)) || text.slice(0, 200) || `HTTP ${res.status}`;
+    throw new Error(`OpenCode API ${method} ${pathname.split("?")[0]} failed (${res.status}): ${typeof msg === "string" ? msg : JSON.stringify(msg)}`);
+  }
+  return json;
+}
+
+function openExternalUrl(url) {
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol)) return;
+    if (process.platform === "win32") {
+      spawn("rundll32", ["url.dll,FileProtocolHandler", url], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [url], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [url], { detached: true, stdio: "ignore" }).unref();
+    }
+  } catch (e) { log(`could not open browser: ${e?.message || e}`); }
+}
+
+const ocSync = (globalThis.__codexProxyOcSync ||= { at: 0, promise: null });
+
+// Mirror OpenCode's OpenAI OAuth connections (chatgpt-token-sharing and the
+// legacy Codex browser/device methods) into the codex-proxy account pool.
+async function syncOpenCodeIdentities({ force = false } = {}) {
+  const ctx = globalThis.__codexProxyPluginCtx;
+  if (!ctx?.integration?.list) return;
+  const now = Date.now();
+  if (!force && now - ocSync.at < 2500) return;
+  if (ocSync.promise) return ocSync.promise;
+  ocSync.at = now;
+  ocSync.promise = (async () => {
+    let list = [];
+    try {
+      const res = await ctx.integration.list();
+      list = Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : [];
+    } catch (e) {
+      log(`opencode integration list failed: ${e?.message || e}`);
+      return;
+    }
+    const openai = list.find((i) => i && i.id === "openai");
+    const conns = Array.isArray(openai?.connections) ? openai.connections : [];
+    const seen = new Set();
+    for (const conn of conns) {
+      if (!conn || conn.type !== "credential" || conn.method !== "oauth") continue;
+      let value = null;
+      try {
+        const r = await ctx.integration.connection.resolve(conn);
+        value = r?.data ?? r;
+      } catch (e) { log(`opencode credential resolve failed (${conn.id}): ${e?.message || e}`); continue; }
+      if (!value || value.type !== "oauth") continue;
+      const methodID = value.methodID;
+      if (methodID !== "chatgpt-token-sharing" && methodID !== "chatgpt-browser" && methodID !== "chatgpt-headless") continue;
+      const meta = value.metadata || {};
+      const id = `oc-${conn.id}`;
+      seen.add(id);
+      const email = typeof meta.email === "string" ? meta.email : "";
+      const label = email || conn.label || id;
+      const acc = accounts.get(id) || {
+        id, file: `opencode:${conn.id}`, format: "opencode", fileStamp: "",
+        accountId: "", email: "", planType: "", accessToken: "", refreshToken: "", idToken: "",
+        expiresAt: 0, lastRefresh: null, needsLogin: false, needsLoginReason: null,
+        cooldownUntil: 0, cooldownReason: null, quota: null, lastUsedAt: 0,
+      };
+      const isNew = !accounts.has(id);
+      acc.label = label;
+      acc.email = email;
+      acc.planType = meta.plan_type || acc.planType || "";
+      acc.accessToken = value.access || acc.accessToken;
+      acc.refreshToken = value.refresh || acc.refreshToken;
+      acc.expiresAt = Number(value.expires) || acc.expiresAt || (Date.now() + 3600_000);
+      acc.clientID = meta.clientID || acc.clientID || "";
+      acc.scopes = Array.isArray(meta.scopes) ? meta.scopes : acc.scopes || [];
+      acc.methodID = methodID;
+      acc.opencodeMethod = methodID;
+      acc.opencodeCredentialId = conn.id;
+      acc.connection = conn;
+      acc.accountId = methodID === "chatgpt-token-sharing" ? "" : (meta.accountID || acc.accountId || "");
+      acc.needsLogin = false;
+      acc.needsLoginReason = null;
+      if (isNew) {
+        accounts.set(id, acc);
+        log(`opencode identity loaded: ${label} (${methodID}, ${conn.id})`);
+      }
+    }
+    for (const [id, acc] of [...accounts]) {
+      if (acc.format === "opencode" && !seen.has(id)) {
+        accounts.delete(id);
+        log(`opencode identity removed: ${acc.label}`);
+      }
+    }
+  })().finally(() => { ocSync.promise = null; });
+  return ocSync.promise;
+}
+
+async function refreshTokenSharing(acc) {
+  const form = new URLSearchParams({
+    grant_type: "refresh_token",
+    client_id: acc.clientID || "",
+    refresh_token: acc.refreshToken || "",
+    resource: "https://api.openai.com/v1",
+  });
+  let res;
+  try {
+    res = await fetch(OPENCODE_TOKEN_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "opencode" },
+      body: form.toString(),
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (e) { throw new RefreshError(`ChatGPT token-sharing refresh network error: ${e?.message || e}`, { fatal: false }); }
+  const text = await res.text().catch(() => "");
+  if (!res.ok) {
+    const j = safeParseJson(text);
+    const code = j?.error?.code || j?.error || j?.code || null;
+    const desc = j?.error_description || j?.error?.message || text.slice(0, 200);
+    const fatal = res.status === 400 || res.status === 401;
+    throw new RefreshError(`ChatGPT token-sharing refresh failed (${res.status}${code ? ` ${code}` : ""}): ${desc}`, { code: typeof code === "string" ? code : null, fatal, status: res.status });
+  }
+  const j = safeParseJson(text);
+  if (!isPlainObject(j) || !j.access_token) throw new RefreshError("ChatGPT token-sharing refresh response missing access_token", { fatal: false });
+  acc.accessToken = j.access_token;
+  if (j.refresh_token) acc.refreshToken = j.refresh_token;
+  const expiresIn = Number(j.expires_in);
+  acc.expiresAt = Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : (decodeJwtClaims(j.access_token)?.exp ? decodeJwtClaims(j.access_token).exp * 1000 : Date.now() + 3600_000);
+  acc.needsLogin = false;
+  acc.needsLoginReason = null;
+  return acc.accessToken;
+}
+
+async function resolveOpenCodeToken(acc, { force = false } = {}) {
+  const ctx = globalThis.__codexProxyPluginCtx;
+  if (ctx?.integration?.connection?.resolve && acc.opencodeCredentialId) {
+    const conn = acc.connection || { type: "credential", id: acc.opencodeCredentialId, label: acc.label || "OpenAI", method: "oauth" };
+    try {
+      // OpenCode's own resolve() refreshes the OAuth credential through the
+      // integration's refresh logic when it is stale, so the two never diverge.
+      const r = await ctx.integration.connection.resolve(conn);
+      const v = r?.data ?? r;
+      if (v && v.type === "oauth" && v.access) {
+        acc.accessToken = v.access;
+        if (v.refresh) acc.refreshToken = v.refresh;
+        if (Number(v.expires) > 0) acc.expiresAt = Number(v.expires);
+        const meta = v.metadata || {};
+        if (typeof meta.email === "string" && meta.email) { acc.email = meta.email; acc.label = meta.email; }
+        if (typeof meta.clientID === "string") acc.clientID = meta.clientID;
+        if (Array.isArray(meta.scopes)) acc.scopes = meta.scopes;
+        acc.needsLogin = false;
+        acc.needsLoginReason = null;
+        return acc.accessToken;
+      }
+    } catch (e) { log(`opencode credential resolve failed for ${acc.label}: ${e?.message || e}`); }
+  }
+  if (!force && acc.accessToken && acc.expiresAt > Date.now() + REFRESH_MARGIN_MS) return acc.accessToken;
+  if (acc.opencodeMethod === "chatgpt-token-sharing") {
+    if (!acc.clientID || !acc.refreshToken) throw new RefreshError(`ChatGPT connection ${acc.label} has no client ID / refresh token; sign in again`, { fatal: true });
+    return refreshTokenSharing(acc);
+  }
+  // Legacy Codex browser/device credential: fall back to the standard Codex refresh flow.
+  return performRefresh(acc);
+}
+
+async function pollOpenCodeOAuth(attemptID, q = "") {
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await sleep(2000);
+    let st;
+    try {
+      st = await opencodeApiRequest("GET", `/api/integration/openai/connect/oauth/${encodeURIComponent(attemptID)}${q ? `?${q}` : ""}`);
+    } catch (e) {
+      const msg = String(e?.message || e);
+      log(`OpenCode OAuth status error: ${msg}`);
+      // A cancelled/expired attempt (404 not found) will never complete — stop polling.
+      if (/\(404\)|not found/i.test(msg)) return;
+      continue;
+    }
+    const d = st?.data ?? st;
+    if (!d || !d.status) continue;
+    if (d.status === "complete") {
+      await syncOpenCodeIdentities({ force: true });
+      log(`OpenCode OAuth complete — identities: ${[...accounts.values()].filter((a) => a.format === "opencode").map((a) => a.label).join(", ") || "none"}`);
+      return;
+    }
+    if (d.status === "failed" || d.status === "expired") {
+      const msg = String(d.message || d.error || d.status);
+      log(`OpenCode OAuth ${d.status}: ${msg}`);
+      pushRecentError({ kind: "oauth", status: d.status === "expired" ? 408 : 400, detail: `OpenCode OAuth ${d.status}: ${msg}`.slice(0, 200) });
+      return;
+    }
+  }
+  log("OpenCode OAuth poll timed out");
+}
+
+// "Add account": use OpenCode's own ChatGPT OAuth flow (the same endpoint its
+// Add OAuth button calls), then fall back to `codex login` if unavailable.
+async function startOpenCodeOAuth() {
+  const svc = readOpenCodeService();
+  if (!svc) throw new Error("OpenCode service.json not found");
+  const dir = globalThis.__codexProxyPluginCtx?.location?.directory || "";
+  const q = opencodeLocationQuery(dir);
+  const started = await opencodeApiRequest("POST", `/api/integration/openai/connect/oauth${q ? `?${q}` : ""}`, { methodID: "chatgpt-token-sharing" });
+  const attempt = started?.data ?? started;
+  if (!attempt?.attemptID || !attempt?.url) throw new Error("OpenCode OAuth did not return an authorization URL");
+  openExternalUrl(attempt.url);
+  log(`started OpenCode OAuth (openai/chatgpt-token-sharing) attempt ${attempt.attemptID} at ${dir || "(default)"}`);
+  // Poll with the exact same location query used to create the attempt: OpenCode
+  // keeps OAuth attempts per location, and setup(ctx) runs once per location.
+  pollOpenCodeOAuth(attempt.attemptID, q).catch((e) => log(`OpenCode OAuth poll failed: ${e?.message || e}`));
+  return {
+    ok: true, started: true, via: "opencode", attemptID: attempt.attemptID, url: attempt.url, directory: dir,
+    instructions: attempt.instructions || "Complete authorization in your browser.",
+    message: "ChatGPT sign-in opened in your browser — the new account appears here automatically.",
+  };
+}
+
+async function addAccount() {
+  try {
+    return await startOpenCodeOAuth();
+  } catch (e) {
+    log(`OpenCode OAuth start failed (${e?.message || e}); falling back to codex login`);
+    const fallback = startCodexLogin();
+    if (fallback.started) fallback.message = `OpenCode OAuth failed (${e?.message || e}); started Codex CLI login instead.`;
+    return fallback;
+  }
+}
+
+// "Logout": remove one identity. OpenCode OAuth credentials are revoked and
+// deleted through OpenCode's own API; file identities are removed from disk
+// (the live Codex login is cleared with `codex logout` when the CLI is found).
+async function logoutAccount(id) {
+  ensureAccountsFresh();
+  await syncOpenCodeIdentities({ force: true });
+  const acc = accounts.get(id) || [...accounts.values()].find((a) => a.id === id || a.label === id || a.email === id);
+  if (!acc) return { ok: false, error: "not_found", message: `Account ${id} not found` };
+  if (acc.format === "opencode") {
+    try {
+      const form = new URLSearchParams({ token: acc.refreshToken || "", token_type_hint: "refresh_token", client_id: acc.clientID || "" });
+      await fetch(OPENCODE_REVOKE_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "opencode" },
+        body: form.toString(),
+        signal: AbortSignal.timeout(8000),
+      }).catch(() => {});
+    } catch {}
+    try {
+      const q = opencodeLocationQuery();
+      const credId = acc.opencodeCredentialId || acc.id.replace(/^oc-/, "");
+      await opencodeApiRequest("DELETE", `/api/credential/${encodeURIComponent(credId)}${q ? `?${q}` : ""}`);
+    } catch (e) {
+      log(`OpenCode credential delete failed for ${acc.label}: ${e?.message || e}`);
+      return { ok: false, error: String(e?.message || e), message: `Could not log out ${acc.label}: ${e?.message || e}` };
+    }
+    accounts.delete(acc.id);
+    for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
+    saveStateNow();
+    log(`logged out OpenCode identity ${acc.label}`);
+    return { ok: true, loggedOut: acc.id, label: acc.label, message: `Logged out ${acc.label}` };
+  }
+  const removeCachedCopies = () => {
+    try {
+      for (const name of fs.readdirSync(IDENTITIES_DIR)) {
+        if (!name.toLowerCase().endsWith(".json")) continue;
+        const f = path.join(IDENTITIES_DIR, name);
+        const p = parseAccountFile(f);
+        if (p && p.id === acc.id) { try { fs.unlinkSync(f); } catch {} }
+      }
+    } catch {}
+  };
+  if (path.resolve(acc.file) === PRIMARY_AUTH_FILE) {
+    const bin = findCodexBinary();
+    let done = false;
+    if (bin) {
+      try { const r = spawnSync(bin, ["logout"], { timeout: 8000, windowsHide: true }); done = r.status === 0; } catch {}
+    }
+    if (!done) { try { fs.unlinkSync(acc.file); done = true; } catch {} }
+  } else {
+    try { fs.unlinkSync(acc.file); } catch {}
+  }
+  removeCachedCopies();
+  accounts.delete(acc.id);
+  for (const [sid, p] of [...pins]) if (p.account === acc.id) pins.delete(sid);
+  saveStateNow();
+  log(`logged out identity ${acc.label} (${acc.file})`);
+  return { ok: true, loggedOut: acc.id, label: acc.label, message: `Logged out ${acc.label}` };
+}
+
 function ensureAccountsFresh({ force = false } = {}) {
   const now = Date.now();
   if (!force && now - lastAccountScan < (accounts.size ? 3000 : 0)) return;
@@ -563,8 +901,10 @@ function ensureAccountsFresh({ force = false } = {}) {
   const seenFiles = new Set(files);
   const seenAccounts = new Set();
 
-  // Drop accounts whose source file disappeared.
+  // Drop accounts whose source file disappeared (OpenCode-managed identities are
+  // refreshed by syncOpenCodeIdentities, not by files).
   for (const [id, acc] of [...accounts]) {
+    if (acc.format === "opencode") continue;
     if (!seenFiles.has(acc.file)) {
       accounts.delete(id);
       log(`account removed (file gone): ${acc.label} (${acc.file})`);
@@ -782,6 +1122,7 @@ async function performRefresh(acc) {
 }
 
 async function getFreshToken(acc, { force = false } = {}) {
+  if (acc.format === "opencode") return resolveOpenCodeToken(acc, { force });
   if (!force && acc.accessToken && acc.expiresAt > Date.now() + REFRESH_MARGIN_MS) return acc.accessToken;
   let p = refreshing.get(acc.id);
   if (!p) {
@@ -877,16 +1218,19 @@ function hasRetryableAccount() {
 
 function accountSummary(acc) {
   const q = acc.quota || {};
-  const primary = path.resolve(acc.file) === PRIMARY_AUTH_FILE;
-  const cached = isManagedIdentityFile(acc.file);
+  const isOpenCode = acc.format === "opencode";
+  const primary = !isOpenCode && path.resolve(acc.file) === PRIMARY_AUTH_FILE;
+  const cached = !isOpenCode && isManagedIdentityFile(acc.file);
   return {
     id: acc.id,
     label: maskEmail(acc.label || acc.email || acc.id),
     plan: acc.planType || q.planType || null,
-    source: path.basename(acc.file),
-    sourceKind: primary ? "codex-login" : cached ? "cached-identity" : "file",
+    source: isOpenCode ? "opencode oauth" : path.basename(acc.file),
+    sourceKind: isOpenCode ? "opencode-oauth" : primary ? "codex-login" : cached ? "cached-identity" : "file",
     primary,
     cached,
+    opencode: isOpenCode,
+    opencodeMethod: isOpenCode ? (acc.opencodeMethod || null) : null,
     format: acc.format,
     needsLogin: !!acc.needsLogin,
     needsLoginReason: acc.needsLogin ? acc.needsLoginReason : null,
@@ -940,15 +1284,18 @@ function normalizeCatalogModels(list) {
 
 async function fetchCatalogFromUpstream(acc, token) {
   if (!acc || !token) return null;
-  const url = `${UPSTREAM_BASE}/models?client_version=${encodeURIComponent(CLIENT_VERSION)}`;
-  const headers = {
-    Accept: "application/json",
-    Authorization: `Bearer ${token}`,
-    Originator: ORIGINATOR,
-    "User-Agent": USER_AGENT_DEFAULT,
-    Version: CLIENT_VERSION,
-  };
-  if (acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
+  const tokenSharing = acc.format === "opencode" && acc.opencodeMethod === "chatgpt-token-sharing";
+  const url = tokenSharing ? `${OPENCODE_UPSTREAM}/models` : `${UPSTREAM_BASE}/models?client_version=${encodeURIComponent(CLIENT_VERSION)}`;
+  const headers = tokenSharing
+    ? { Accept: "application/json", Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT_DEFAULT }
+    : {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+        Originator: ORIGINATOR,
+        "User-Agent": USER_AGENT_DEFAULT,
+        Version: CLIENT_VERSION,
+      };
+  if (!tokenSharing && acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
   let res;
   try {
     res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
@@ -961,18 +1308,27 @@ async function fetchCatalogFromUpstream(acc, token) {
     return null;
   }
   const j = await res.json().catch(() => null);
-  if (!isPlainObject(j) || !Array.isArray(j.models)) return null;
-  return normalizeCatalogModels(j.models);
+  if (!isPlainObject(j)) return null;
+  if (Array.isArray(j.models)) return normalizeCatalogModels(j.models);
+  if (Array.isArray(j.data)) return normalizeCatalogModels(j.data.map((m) => ({ ...m, slug: m.slug || m.id })));
+  return null;
 }
 
 async function refreshCatalog({ force = false } = {}) {
   if (!force && catalog.models && Date.now() - catalog.fetchedAt < 10 * 60 * 1000) return catalog.models;
+  await syncOpenCodeIdentities();
   ensureAccountsFresh();
-  const acc = [...accounts.values()].find((a) => !a.needsLogin);
-  if (acc) {
+  // Try each usable identity until one returns a catalog (an expired/revoked
+  // identity must not hide the catalog from a healthy one).
+  const candidates = [...accounts.values()].filter((a) => !a.needsLogin);
+  for (const acc of candidates) {
     try {
-      const token = await getFreshToken(acc);
-      const models = await fetchCatalogFromUpstream(acc, token);
+      let token = await getFreshToken(acc);
+      let models = await fetchCatalogFromUpstream(acc, token);
+      if (!models && acc.format !== "opencode") {
+        token = await getFreshToken(acc, { force: true });
+        models = await fetchCatalogFromUpstream(acc, token);
+      }
       if (models && models.length) {
         catalog.models = models;
         catalog.fetchedAt = Date.now();
@@ -981,7 +1337,7 @@ async function refreshCatalog({ force = false } = {}) {
         return catalog.models;
       }
     } catch (e) {
-      log(`catalog fetch skipped: ${e?.message || e}`);
+      log(`catalog fetch via ${acc.label} skipped: ${e?.message || e}`);
     }
   }
   if (!catalog.models) {
@@ -1892,7 +2248,27 @@ function classifyHttpFailure(status, text, headers) {
   return { ok: false, status, terminal: true, retryable: false, code: code || `http_${status}`, message, bodyText: text, type: "invalid_request_error" };
 }
 
+function isTokenSharingAccount(acc) {
+  return !!acc && acc.format === "opencode" && acc.opencodeMethod === "chatgpt-token-sharing";
+}
+
 function upstreamHeadersFor(acc, token, sessionID, model, serviceTier) {
+  const cacheKey = stableUuid(`codex-proxy:session:${sessionID}`);
+  if (isTokenSharingAccount(acc)) {
+    // Same request shape OpenCode's built-in ChatGPT provider sends to
+    // https://api.openai.com/v1/responses for chatgpt-token-sharing credentials.
+    return {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+      Authorization: `Bearer ${token}`,
+      "User-Agent": USER_AGENT_DEFAULT,
+      Connection: "Keep-Alive",
+      "Accept-Encoding": "identity",
+      "session-id": cacheKey,
+      "thread-id": cacheKey,
+      "x-client-request-id": cacheKey,
+    };
+  }
   const h = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
@@ -1902,10 +2278,9 @@ function upstreamHeadersFor(acc, token, sessionID, model, serviceTier) {
     Version: CLIENT_VERSION,
     Connection: "Keep-Alive",
     "Accept-Encoding": "identity",
-    session_id: stableUuid(`codex-proxy:session:${sessionID}`),
+    session_id: cacheKey,
   };
   if (acc.accountId) h["ChatGPT-Account-ID"] = acc.accountId;
-  const cacheKey = stableUuid(`codex-proxy:session:${sessionID}`);
   h["X-Codex-Routing-Hint"] = `model=${model}${serviceTier ? `;tier=${serviceTier}` : ""}`;
   h["Session-Id"] = cacheKey;
   return h;
@@ -1974,7 +2349,7 @@ function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStre
       }
     };
 
-    const url = new URL(`${UPSTREAM_BASE}/responses`);
+    const url = new URL(isTokenSharingAccount(acc) ? `${OPENCODE_UPSTREAM}/responses` : `${UPSTREAM_BASE}/responses`);
     const isHttps = url.protocol === "https:";
     const reqFn = isHttps ? httpsRequest : httpRequest;
     const headers = upstreamHeadersFor(acc, token, sessionID, model, body.service_tier);
@@ -2230,6 +2605,7 @@ async function handleResponses(req, res, rawBody, kind) {
   const model = body.model;
   const reqId = ++runtime.reqSeq;
   ensureAccountsFresh();
+  await syncOpenCodeIdentities();
   if (!accounts.size) {
     const msg = `No Codex (ChatGPT) login found. Log in with Codex (creates ${path.join(CODEX_HOME, "auth.json")}) or set CODEX_PROXY_AUTH_FILES.`;
     return sendJson(res, 401, jsonError(msg, "authentication_error", "no_codex_account"));
@@ -2471,9 +2847,10 @@ async function handleRequest(req, res) {
     return res.end();
   }
   if (method === "GET" && (p === "/health" || p === "/healthz")) return sendJson(res, 200, { ok: true, service: "codex-proxy", version: VERSION });
-  if (method === "GET" && p === "/status") return sendJson(res, 200, statusReport());
+  if (method === "GET" && p === "/status") { await syncOpenCodeIdentities(); return sendJson(res, 200, statusReport()); }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
+    await syncOpenCodeIdentities();
     const list = [...accounts.values()].map(accountSummary);
     return sendJson(res, 200, {
       accounts: list,
@@ -2498,14 +2875,15 @@ async function handleRequest(req, res) {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
     ensureAccountsFresh();
-    if (j.login === true) return sendJson(res, 200, startCodexLogin());
-    if (j.reload === true) { ensureAccountsFresh({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
+    if (j.login === true) return sendJson(res, 200, await addAccount());
+    if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
+    if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: [...accounts.values()].map(accountSummary) }); }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
     if (j.capture === true) {
       const cached = [];
       for (const acc of accounts.values()) {
-        if (isManagedIdentityFile(acc.file)) continue;
+        if (acc.format === "opencode" || isManagedIdentityFile(acc.file)) continue;
         const target = cacheIdentity(acc);
         if (target) cached.push({ id: acc.id, label: acc.label, file: path.basename(target) });
       }
@@ -2785,6 +3163,7 @@ export const CodexRpc = {
     series: { input: rpcSchema, output: rpcSchema },
     accounts: { input: rpcSchema, output: rpcSchema },
     addAccount: { input: rpcSchema, output: rpcSchema },
+    logoutAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
 
@@ -2792,11 +3171,15 @@ export default {
   id: "codex-proxy",
   async setup(ctx) {
     const port = Number(process.env.CODEX_PROXY_PORT) || PORT_DEFAULT;
+    globalThis.__codexProxyPluginCtx = ctx;
     const jsonSafe = (value) => JSON.parse(JSON.stringify(value));
     try {
       if (ctx?.rpc?.register) {
         await ctx.rpc.register(CodexRpc, {
-          status: async () => jsonSafe(statusReport()),
+          status: async () => {
+            await syncOpenCodeIdentities();
+            return jsonSafe(statusReport());
+          },
           usage: async () => jsonSafe(usageReport()),
           series: async (input) => {
             const report = panelSeriesReport(input?.window, input?.bins);
@@ -2804,9 +3187,11 @@ export default {
           },
           accounts: async () => {
             ensureAccountsFresh();
+            await syncOpenCodeIdentities();
             return jsonSafe({ accounts: [...accounts.values()].map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: p.account, ts: p.ts })) });
           },
-          addAccount: async () => jsonSafe(startCodexLogin()),
+          addAccount: async () => jsonSafe(await addAccount()),
+          logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
         });
       }
     } catch (e) { log(`could not register the RPC surface: ${e?.stack || e}`); }
@@ -2814,6 +3199,7 @@ export default {
     loadState();
     loadUsage();
     ensureAccountsFresh({ force: true });
+    syncOpenCodeIdentities({ force: true }).catch((e) => log(`opencode identity sync failed: ${e?.message || e}`));
     startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));
     refreshCatalog().then(() => registerProvider(ctx, port)).catch((e) => log(`catalog/register failed: ${e?.stack || e}`));
     // Do NOT shut down the shared HTTP server here: OpenCode V2 calls setup() per

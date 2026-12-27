@@ -74,6 +74,7 @@ function accountRows(status, now) {
       kind: (a && a.sourceKind) || ((a && a.primary) ? "codex-login" : (a && a.cached) ? "cached-identity" : "file"),
       primary: !!(a && a.primary),
       cached: !!(a && a.cached),
+      opencode: !!(a && a.opencode),
       needsLogin: !!(a && a.needsLogin),
       needsLoginReason: (a && a.needsLoginReason) || "",
       cooling: !!(a && a.cooling),

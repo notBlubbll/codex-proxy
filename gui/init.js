@@ -53,6 +53,7 @@ module.exports = plugin.defineWindow((ctx) => {
     refresh: null,
     reload: null,
     addAccount: null,
+    logoutAccount: null,
     onRender: null,
   };
   const bump = () => {
@@ -143,6 +144,26 @@ module.exports = plugin.defineWindow((ctx) => {
       out = { ok: false, message: `Could not add account: ${String((e && e.message) || e)}` };
     }
     const msg = (out && out.message) || (out && out.ok === false ? "Could not add account" : "Codex login started");
+    try {
+      const toast = env.Toast;
+      const show = toast && (toast.Show || toast.ShowAsync);
+      if (typeof show === "function") show.call(toast, { title: msg, variant: out && out.ok === false ? "error" : "info" });
+    } catch {}
+    await refresh(true);
+  });
+
+  // "Logout": removes one identity (OpenCode OAuth credentials are revoked and
+  // deleted through OpenCode's API; file identities are removed from disk).
+  env.logoutAccount = (accountID) => spawn(async () => {
+    let out = null;
+    try {
+      if (env.Server && typeof env.Server.RpcAsync === "function") {
+        out = payload(await env.Server.RpcAsync("codex.panel", "logoutAccount", { account: accountID }));
+      }
+    } catch (e) {
+      out = { ok: false, message: `Could not log out: ${String((e && e.message) || e)}` };
+    }
+    const msg = (out && out.message) || (out && out.ok === false ? "Could not log out" : "Logged out");
     try {
       const toast = env.Toast;
       const show = toast && (toast.Show || toast.ShowAsync);

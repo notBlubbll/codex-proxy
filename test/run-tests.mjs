@@ -1194,7 +1194,7 @@ await test("it: POST /accounts {login:true} caches the current identity and star
     assert.equal(j.started, true);
     assert.equal(j.cached.length, 1);
     assert.equal(j.cached[0].id, idA);
-    assert.match(j.message, /Codex login opened/i);
+    assert.match(j.message, /Codex login opened|started Codex CLI login/i);
     assert.ok(fs.existsSync(path.join(accs.identitiesDir, j.cached[0].file)));
     assert.equal(j.bin, fakeBin);
   } finally {
