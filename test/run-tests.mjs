@@ -246,6 +246,22 @@ await test("modelDisplayInfo maps catalog entries", () => {
   assert.deepEqual(info.input, ["text", "image"]);
 });
 
+await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", () => {
+  for (const e of ["none", "minimal", "low", "medium", "high", "xhigh", "max"]) assert.equal(T.opencodeEffortFor(e), e);
+  assert.equal(T.opencodeEffortFor("ultra"), "max");
+  assert.equal(T.opencodeEffortFor("persistent"), "max");
+  assert.equal(T.opencodeEffortFor("PERSISTENT"), "max");
+  assert.equal(T.opencodeEffortFor("some-future-tier"), "max");
+  // every effort of the gpt-6.3-astra catalog entry (incl. ultra/persistent) maps into the allowed set
+  const astra = T.modelDisplayInfo({ slug: "gpt-6.3-astra", supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "xhigh" }, { effort: "max" }, { effort: "ultra" }, { effort: "persistent" }] });
+  assert.deepEqual(astra.efforts.map(T.opencodeEffortFor), ["low", "medium", "high", "xhigh", "max", "max", "max"]);
+  // the manual provider snippet must only contain OpenCode-valid efforts
+  const snippet = JSON.parse(fs.readFileSync(path.join(ROOT, "opencode.codex.json"), "utf8"));
+  for (const model of Object.values(snippet.providers.codex.models)) {
+    for (const v of model.variants || []) assert.ok(T.OPENCODE_REASONING_EFFORTS.includes(v.settings.reasoningEffort), `${v.id} ${v.settings.reasoningEffort}`);
+  }
+});
+
 await test("parseAccountFile: Codex and CLIProxyAPI formats", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-unit-"));
   const f1 = path.join(dir, "auth.json");

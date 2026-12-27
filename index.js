@@ -926,6 +926,21 @@ function catalogModelsSync() {
   return catalog.models || normalizeCatalogModels(catalogFromCacheFile() || []);
 }
 
+// OpenCode validates reasoningEffort values against this fixed set. The Codex
+// catalog adds higher tiers (ultra, persistent) that OpenCode rejects with
+// "invalid_value: Invalid value: 'ultra'. Supported values are: ...". Map those
+// tiers to the highest OpenCode-supported effort for the variant settings.
+const OPENCODE_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const CODEX_EFFORT_FALLBACKS = { ultra: "max", persistent: "max" };
+
+function opencodeEffortFor(effort) {
+  const v = String(effort || "").trim().toLowerCase();
+  if (OPENCODE_REASONING_EFFORTS.includes(v)) return v;
+  if (Object.prototype.hasOwnProperty.call(CODEX_EFFORT_FALLBACKS, v)) return CODEX_EFFORT_FALLBACKS[v];
+  // Unknown higher-tier Codex efforts are safest at OpenCode's ceiling.
+  return "max";
+}
+
 function modelDisplayInfo(m) {
   const efforts = (Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [])
     .map((x) => (typeof x === "string" ? x : x?.effort))
@@ -2549,7 +2564,7 @@ async function registerProvider(ctx, port) {
     m.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
     m.status = "active";
     m.enabled = true;
-    m.variants = info.efforts.map((effort) => ({ id: effort, settings: { reasoningEffort: effort } }));
+    m.variants = info.efforts.map((effort) => ({ id: effort, settings: { reasoningEffort: opencodeEffortFor(effort) } }));
     if (info.defaultEffort && info.efforts.includes(info.defaultEffort)) {
       m.experimental = { ...(m.experimental || {}), defaultVariant: info.defaultEffort };
     }
@@ -2644,6 +2659,8 @@ export const __test = {
   stableUuid,
   parseAccountFile,
   modelDisplayInfo,
+  opencodeEffortFor,
+  OPENCODE_REASONING_EFFORTS,
   normalizeCatalogModels,
   usageReport,
   seriesReport,

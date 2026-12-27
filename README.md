@@ -38,7 +38,7 @@ No API key is needed in `opencode.json`. If `@opencode/plugin` is unavailable or
 opencode run -m codex/gpt-5.6-luna "hello"
 ```
 
-Or pick `Codex (ChatGPT) → GPT-…` in the model picker. Reasoning variants come from the model's `supported_reasoning_levels` (e.g. `low`/`medium`/`high`/`xhigh`/`max`/`ultra`).
+Or pick `Codex (ChatGPT) → GPT-…` in the model picker. Reasoning variants come from the model's `supported_reasoning_levels` (e.g. `low`/`medium`/`high`/`xhigh`/`max`/`ultra`). OpenCode only accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`/`max`, so the Codex-only `ultra` and `persistent` variants are kept as selectable variant ids but send `reasoningEffort: "max"` (otherwise OpenCode rejects them with `invalid_value: Invalid value: 'ultra'`).
 
 > **Model availability is decided by OpenAI for your account.** The catalog endpoint lists
 > every Codex model, but some are rejected for a given plan with
