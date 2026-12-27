@@ -24,6 +24,9 @@ without having to pay anything) with promo code **`WTHH7YCT5WGTRD6H`**:
 
 https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H
 
+> **IMPORTANT: You MUST UNSUBSCRIBE (cancel) before the trial ends — otherwise it will deduct
+> money at the end of the next month when the free trial ends.**
+
 ### Creating multiple accounts
 
 - You can create more ChatGPT accounts right now using the **same credit card** — a credit card is
