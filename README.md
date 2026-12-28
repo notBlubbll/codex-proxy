@@ -91,8 +91,11 @@ folder to `plugins` in `opencode.json(c)`):
 
 OpenCode discovers folders in `~/.config/opencode/plugins/` automatically. The plugin starts the proxy
 on `http://127.0.0.1:17340`, reads your Codex login, and registers the **`codex`** provider through
-`ctx.provider.transform`. No API key is needed in `opencode.json`. If `@opencode/plugin` is unavailable
-or `CODEX_PROXY_NO_REGISTER=1` is set, merge `opencode.codex.json` into your config instead.
+`ctx.provider.transform`. No API key is needed in `opencode.json`. Every registered model carries
+API-equivalent pricing (USD per 1M tokens, base rates plus the >272k context tier) from the same
+models.dev table the dashboard uses; `opencode.codex.json` has matching `cost` entries on every
+model. If `@opencode/plugin` is unavailable or `CODEX_PROXY_NO_REGISTER=1` is set, merge
+`opencode.codex.json` into your config instead.
 
 **3. Use it.**
 

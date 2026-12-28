@@ -1904,6 +1904,24 @@ function pricingFor(model) {
   return PRICING[id] || null;
 }
 
+// OpenCode V2 Model.Info cost is a tier array: base rates first, then context
+// threshold tiers ({ tier: { type: "context", size } }). USD per 1M tokens.
+function opencodeCostFor(model) {
+  const p = pricingFor(model);
+  const base = p
+    ? { input: p.input, output: p.output, cache: { read: p.cacheRead ?? 0, write: p.cacheWrite ?? 0 } }
+    : { input: 0, output: 0, cache: { read: 0, write: 0 } };
+  const tiers = p && Array.isArray(p.tiers)
+    ? p.tiers.map((t) => ({
+        tier: { type: "context", size: t.above },
+        input: t.input,
+        output: t.output,
+        cache: { read: t.cacheRead ?? 0, write: t.cacheWrite ?? 0 },
+      }))
+    : [];
+  return [base, ...tiers];
+}
+
 // Estimated USD cost of one request's token usage. Unknown models cost 0.
 function estimateCost(model, u) {
   const p = pricingFor(model);
@@ -3545,7 +3563,7 @@ async function registerProvider(ctx, port) {
     m.family = "gpt";
     m.capabilities = { tools: true, input: info.input, output: ["text"] };
     m.limit = { context: info.context, output: info.output };
-    m.cost = [{ input: 0, output: 0, cache: { read: 0, write: 0 } }];
+    m.cost = opencodeCostFor(info.slug);
     m.status = "active";
     m.enabled = true;
     m.variants = opencodeVariantsFor(info.efforts);
@@ -3658,6 +3676,7 @@ export const __test = {
   normalizeUsage,
   chatUsageFromResponses,
   estimateCost,
+  opencodeCostFor,
   PRICING,
   stableUuid,
   parseAccountFile,

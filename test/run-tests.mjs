@@ -282,6 +282,12 @@ await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", 
       if (v.id === "ultra") assert.equal(v.settings.reasoningEffort, "max");
     }
   }
+  // every model in the manual provider snippet carries the same pricing as the dashboard
+  for (const [id, model] of Object.entries(snippet.providers.codex.models)) {
+    const p = T.PRICING[id];
+    assert.ok(p, `pricing ${id}`);
+    assert.deepEqual(model.cost, { input: p.input, output: p.output, cache: { read: p.cacheRead, write: p.cacheWrite } }, `cost for ${id}`);
+  }
 });
 
 await test("estimateCost: per-model pricing, cache discount and >272k tier", () => {
@@ -295,8 +301,17 @@ await test("estimateCost: per-model pricing, cache discount and >272k tier", () 
   assert.ok(near(T.estimateCost("gpt-6.3-astra", { input: 1000, output: 1000, cached: 0 }), (1000 * 8 + 1000 * 40) / 1e6));
   assert.ok(near(T.estimateCost("codex/gpt-5.6-sol", { input: 0, output: 1_000_000, cached: 0 }), 30));
   assert.equal(T.estimateCost("unknown-model", { input: 1_000_000, output: 1_000_000, cached: 0 }), 0);
-  for (const id of ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"]) {
+  for (const id of ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-reserve", "codex-auto-review"]) {
     assert.ok(T.PRICING[id] && T.PRICING[id].input > 0 && T.PRICING[id].output > 0, `pricing ${id}`);
+  }
+  // OpenCode V2 Model.Info cost: base tier + context threshold tiers
+  const lunaCost = T.opencodeCostFor("gpt-5.6-luna");
+  assert.deepEqual(lunaCost[0], { input: 0.2, output: 1.2, cache: { read: 0.02, write: 0.25 } });
+  assert.deepEqual(lunaCost[1], { tier: { type: "context", size: 272000 }, input: 0.4, output: 1.8, cache: { read: 0.04, write: 0.5 } });
+  assert.deepEqual(T.opencodeCostFor("unknown-model"), [{ input: 0, output: 0, cache: { read: 0, write: 0 } }]);
+  for (const id of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-reserve", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "codex-auto-review"]) {
+    const c = T.opencodeCostFor(id)[0];
+    assert.ok(c.input > 0 && c.output > 0, `opencode cost ${id}`);
   }
 });
 
