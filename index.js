@@ -1904,6 +1904,17 @@ function pricingFor(model) {
   return PRICING[id] || null;
 }
 
+// Older 6.x models are hidden in OpenCode by default: all 6.0 models, plus any
+// 6.2 model that has a 6.3 counterpart (e.g. gpt-6.2-astra when gpt-6.3-astra
+// exists). They stay callable through the proxy and can be re-enabled in config.
+function isDefaultDisabledModel(id, allSlugs = []) {
+  const model = String(id || "").toLowerCase();
+  if (model.startsWith("gpt-6-")) return true;
+  const m = /^gpt-6\.2-(.+)$/.exec(model);
+  if (m && allSlugs.includes(`gpt-6.3-${m[1]}`)) return true;
+  return false;
+}
+
 // OpenCode V2 Model.Info cost is a tier array: base rates first, then context
 // threshold tiers ({ tier: { type: "context", size } }). USD per 1M tokens.
 function opencodeCostFor(model) {
@@ -3556,6 +3567,7 @@ async function registerProvider(ctx, port) {
       chunkTimeout: 600000,
     },
   };
+  const allSlugs = models.map((raw) => String(raw?.slug || "")).filter(Boolean);
   const modelInfos = models.map((raw) => {
     const info = modelDisplayInfo(raw);
     const m = Model.Info.default(providerID, Model.ID.make(info.slug));
@@ -3565,7 +3577,7 @@ async function registerProvider(ctx, port) {
     m.limit = { context: info.context, output: info.output };
     m.cost = opencodeCostFor(info.slug);
     m.status = "active";
-    m.enabled = true;
+    m.enabled = !isDefaultDisabledModel(info.slug, allSlugs);
     m.variants = opencodeVariantsFor(info.efforts);
     const defaultVariant = opencodeDefaultVariant(info.defaultEffort, m.variants);
     if (defaultVariant) {
@@ -3677,6 +3689,7 @@ export const __test = {
   chatUsageFromResponses,
   estimateCost,
   opencodeCostFor,
+  isDefaultDisabledModel,
   PRICING,
   stableUuid,
   parseAccountFile,

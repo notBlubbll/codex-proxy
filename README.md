@@ -94,8 +94,10 @@ on `http://127.0.0.1:17340`, reads your Codex login, and registers the **`codex`
 `ctx.provider.transform`. No API key is needed in `opencode.json`. Every registered model carries
 API-equivalent pricing (USD per 1M tokens, base rates plus the >272k context tier) from the same
 models.dev table the dashboard uses; `opencode.codex.json` has matching `cost` entries on every
-model. If `@opencode/plugin` is unavailable or `CODEX_PROXY_NO_REGISTER=1` is set, merge
-`opencode.codex.json` into your config instead.
+model. The older 6.0 models (`gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`) and any 6.2 model with a 6.3
+counterpart (`gpt-6.2-astra`) are registered disabled by default (and marked `"disabled": true` in
+`opencode.codex.json`); they stay callable through the proxy. If `@opencode/plugin` is unavailable
+or `CODEX_PROXY_NO_REGISTER=1` is set, merge `opencode.codex.json` into your config instead.
 
 **3. Use it.**
 

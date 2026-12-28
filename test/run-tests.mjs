@@ -288,6 +288,15 @@ await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", 
     assert.ok(p, `pricing ${id}`);
     assert.deepEqual(model.cost, { input: p.input, output: p.output, cache: { read: p.cacheRead, write: p.cacheWrite } }, `cost for ${id}`);
   }
+  // all 13 catalog models are in the snippet; 6.0 models and 6.2-with-6.3 are disabled by default
+  const slugs = Object.keys(snippet.providers.codex.models);
+  assert.equal(slugs.length, 13);
+  const disabledIds = Object.entries(snippet.providers.codex.models).filter(([, m]) => m.disabled === true).map(([id]) => id).sort();
+  assert.deepEqual(disabledIds, ["gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.2-astra"]);
+  for (const id of disabledIds) assert.equal(T.isDefaultDisabledModel(id, slugs), true, `${id} disabled by default`);
+  for (const id of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-luna", "gpt-reserve", "codex-auto-review"]) {
+    assert.equal(T.isDefaultDisabledModel(id, slugs), false, `${id} enabled by default`);
+  }
 });
 
 await test("estimateCost: per-model pricing, cache discount and >272k tier", () => {
