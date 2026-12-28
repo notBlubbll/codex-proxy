@@ -1393,8 +1393,11 @@ async function refreshWhamQuota(acc) {
     const setWindow = (pctField, resetField, winField, pctValue, resetAt, winMin) => {
       // Once a window has been marked 100% (e.g. after a usage-limit error),
       // don't let wham's 99% reading lower it again before that window resets.
-      const prevPct = Number(q[pctField]) || 0;
-      const prevReset = Number(q[resetField]) || 0;
+      // Check the shared per-email snapshot too: the legacy Codex credential and
+      // the visible token-sharing account are separate objects.
+      const saved = acc.email ? quotaByEmail[String(acc.email).toLowerCase()] : null;
+      const prevPct = Math.max(Number(q[pctField]) || 0, Number(saved?.[pctField]) || 0);
+      const prevReset = Number(q[resetField]) || Number(saved?.[resetField]) || 0;
       const keepReached = prevPct >= 100 && prevReset && resetAt === prevReset && resetAt > Date.now() && Number(pctValue) < 100;
       q[pctField] = keepReached ? 100 : pctValue;
       q[resetField] = resetAt;
@@ -1593,9 +1596,11 @@ function usableAccount(acc, now = Date.now()) {
 
 function quotaWindowExhausted(pct, resetAt, now = Date.now()) {
   const p = Number(pct);
-  if (!Number.isFinite(p) || p < 100) return false;
+  // ChatGPT reports 99% when the subscription-sharing/5h limit is already hit
+  // (used_percent rounds down), so treat >=99% as exhausted.
+  if (!Number.isFinite(p) || p < 99) return false;
   const r = Number(resetAt) || 0;
-  return !r || r > now; // a 100% window whose reset time has passed is fresh again
+  return !r || r > now; // a reached window whose reset time has passed is fresh again
 }
 
 function quotaExhausted(acc, now = Date.now()) {

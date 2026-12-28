@@ -326,7 +326,8 @@ await test("estimateCost: per-model pricing, cache discount and >272k tier", () 
   const now = Date.now();
   assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now + 3600e3 } }), true);
   assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now - 1000 } }), false);
-  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 99, primaryResetAt: now + 3600e3 } }), false);
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 99, primaryResetAt: now + 3600e3 } }), true);
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 98, primaryResetAt: now + 3600e3 } }), false);
   assert.equal(T.quotaExhausted({ quota: { secondaryUsedPercent: 100, secondaryResetAt: now + 3600e3 } }), true);
 });
 
