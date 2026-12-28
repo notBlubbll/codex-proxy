@@ -868,6 +868,7 @@ async function setActiveAccount(id) {
   for (const [sid, s] of sessions) {
     if (now - s.last <= SESSION_LIVE_MS) setPin(sid, target.id);
   }
+  stateDirty = true;
   saveStateNow();
   if (target.format === "opencode" && target.opencodeCredentialId && globalThis.__codexProxyPluginCtx?.credential?.activate) {
     try {
@@ -877,6 +878,66 @@ async function setActiveAccount(id) {
   const ordinal = visible.findIndex((a) => a.id === target.id) + 1;
   log(`active account set: ${target.label} (${target.id})`);
   return { ok: true, active: target.id, label: target.label, message: `Active account set to acc${ordinal || 1}` };
+}
+
+// Switch the active account to the next identity (in visible acc1, acc2, … order,
+// wrapping around) that is usable and has quota left. Prefers accounts with a
+// known quota reading; falls back to any usable account. Used automatically when
+// the active account hits 100% (5h or weekly) or a usage-limit error, and by the
+// switch API (POST /accounts {"switch": true} / POST /switch).
+async function rotateActiveAccount(reason = "quota", { sessionID = "" } = {}) {
+  ensureAccountsFresh();
+  await syncOpenCodeIdentities({ force: true });
+  const vis = visibleAccounts();
+  if (!vis.length) return { ok: false, error: "no_accounts", message: "No accounts available" };
+  const now = Date.now();
+  const currentId = activeAccount.id && vis.some((a) => a.id === activeAccount.id) ? activeAccount.id : (vis[0] ? vis[0].id : null);
+  const currentIdx = vis.findIndex((a) => a.id === currentId);
+  const start = currentIdx >= 0 ? currentIdx + 1 : 0;
+  const ordered = [...vis.slice(start), ...vis.slice(0, start)].filter((a) => a.id !== currentId);
+  const canUse = (a) => !!a && !a.needsLogin && !(a.cooldownUntil > now) && !quotaExhausted(a, now);
+  let next = ordered.find((a) => canUse(a) && a.quota && a.quota.primaryUsedPercent != null);
+  if (!next) next = ordered.find(canUse);
+  if (!next) return { ok: false, error: "no_available_account", message: "No other account with available quota" };
+  activeAccount.id = next.id;
+  for (const [sid, s] of sessions) {
+    if (sessionID && sid === sessionID) setPin(sid, next.id);
+    else if (now - s.last <= SESSION_LIVE_MS) setPin(sid, next.id);
+  }
+  if (sessionID && !sessions.has(sessionID)) setPin(sessionID, next.id);
+  stateDirty = true;
+  saveStateNow();
+  if (next.format === "opencode" && next.opencodeCredentialId && globalThis.__codexProxyPluginCtx?.credential?.activate) {
+    try {
+      await globalThis.__codexProxyPluginCtx.credential.activate({ credentialID: next.opencodeCredentialId });
+    } catch (e) { log(`opencode credential activate failed: ${e?.message || e}`); }
+  }
+  const fromAcc = currentIdx >= 0 ? vis[currentIdx] : null;
+  const fromOrdinal = currentIdx >= 0 ? currentIdx + 1 : 0;
+  const toOrdinal = vis.findIndex((a) => a.id === next.id) + 1;
+  const q = fromAcc?.quota;
+  const detail = q ? ` [5h ${q.primaryUsedPercent ?? "?"}% / wk ${q.secondaryUsedPercent ?? "?"}%]` : "";
+  log(`active account switched (${reason}): acc${fromOrdinal || "?"} ${fromAcc?.label || "?"}${detail} -> acc${toOrdinal} ${next.label} (${next.id})`);
+  return { ok: true, active: next.id, label: next.label, from: currentId, reason, message: `Switched to acc${toOrdinal}` };
+}
+
+const autoSwitchState = (globalThis.__codexProxyAutoSwitch ||= { promise: null });
+
+// If the active account's quota is at 100% (5h primary or weekly secondary),
+// switch active to the next account that still has quota.
+async function maybeRotateActiveFromQuota(reason = "quota") {
+  if (autoSwitchState.promise) return autoSwitchState.promise;
+  autoSwitchState.promise = (async () => {
+    const vis = visibleAccounts();
+    const current = visibleAccountFor(activeAccount.id) || vis[0];
+    if (!current || !quotaExhausted(current)) return null;
+    const idx = vis.findIndex((a) => a.id === current.id);
+    const q = current.quota || {};
+    log(`active account acc${idx + 1} ${current.label} reached 100% quota (5h ${q.primaryUsedPercent ?? "?"}% / wk ${q.secondaryUsedPercent ?? "?"}%)`);
+    return await rotateActiveAccount(reason);
+  })().catch((e) => { log(`auto-switch check failed: ${e?.message || e}`); return null; })
+    .finally(() => { autoSwitchState.promise = null; });
+  return autoSwitchState.promise;
 }
 
 async function logoutAccount(id) {
@@ -1488,10 +1549,30 @@ async function codexLoginFor(id = "") {
 
 async function refreshAllQuotas() {
   await Promise.allSettled([...accounts.values()].filter((a) => !isTokenSharingAccount(a) && !a.needsLogin).map((a) => refreshWhamQuota(a)));
+  await maybeRotateActiveFromQuota("quota");
 }
 
 function usableAccount(acc, now = Date.now()) {
   return !!acc && !acc.needsLogin && !(acc.cooldownUntil > now);
+}
+
+function quotaWindowExhausted(pct, resetAt, now = Date.now()) {
+  const p = Number(pct);
+  if (!Number.isFinite(p) || p < 100) return false;
+  const r = Number(resetAt) || 0;
+  return !r || r > now; // a 100% window whose reset time has passed is fresh again
+}
+
+function quotaExhausted(acc, now = Date.now()) {
+  const q = acc?.quota;
+  if (!q) return false;
+  return quotaWindowExhausted(q.primaryUsedPercent, q.primaryResetAt, now) ||
+    quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now);
+}
+
+// Usable for a new attempt: logged in, not cooling, and plan quota not at 100%.
+function selectableAccount(acc, now = Date.now()) {
+  return usableAccount(acc, now) && !quotaExhausted(acc, now);
 }
 
 function quotaScore(acc) {
@@ -1563,22 +1644,24 @@ function selectAccount(sessionID, tried) {
   const now = Date.now();
   const pin = pins.get(sessionID);
   const pinned = pin ? visibleAccountFor(pin.account) : undefined;
-  if (pinned && usableAccount(pinned, now) && !tried.has(pinned.id)) {
+  if (pinned && selectableAccount(pinned, now) && !tried.has(pinned.id)) {
     if (pin.account !== pinned.id) setPin(sessionID, pinned.id);
     return pinned;
   }
   // "Set active account": the chosen identity leads for new sessions (existing
   // sessions are repinned when it is set). Falls back to normal selection when
-  // it is cooling down, needs login, or already failed this request.
+  // it is cooling down, needs login, already hit 100% quota, or failed this request.
   if (activeAccount.id && !tried.has(activeAccount.id)) {
     const preferred = visibleAccountFor(activeAccount.id);
-    if (preferred && usableAccount(preferred, now)) {
+    if (preferred && selectableAccount(preferred, now)) {
       if (preferred.id !== activeAccount.id) activeAccount.id = preferred.id;
       setPin(sessionID, preferred.id);
       return preferred;
     }
   }
-  const list = visibleAccounts().filter((a) => usableAccount(a, now) && !tried.has(a.id));
+  let list = visibleAccounts().filter((a) => selectableAccount(a, now) && !tried.has(a.id));
+  // All remaining accounts may be at 100% (e.g. waiting for a reset): still try them.
+  if (!list.length) list = visibleAccounts().filter((a) => usableAccount(a, now) && !tried.has(a.id));
   if (!list.length) return null;
   list.sort((a, b) =>
     liveSessionCount(a.id, now) - liveSessionCount(b.id, now) ||
@@ -1586,7 +1669,7 @@ function selectAccount(sessionID, tried) {
     (a.lastUsedAt || 0) - (b.lastUsedAt || 0) ||
     a.id.localeCompare(b.id));
   const chosen = list[0];
-  if (!pinned || !usableAccount(pinned, now) || tried.has(pinned.id)) {
+  if (!pinned || !selectableAccount(pinned, now) || tried.has(pinned.id)) {
     setPin(sessionID, chosen.id);
   }
   return chosen;
@@ -2666,33 +2749,45 @@ function extractInBandError(j) {
   return { code, message, retryable, rateLimited, resetsAt };
 }
 
+function isUsageLimitResult(result) {
+  if (!result) return false;
+  if (result.rateLimited) return true;
+  const text = `${result.code || ""} ${result.message || ""} ${result.bodyText || ""}`.toLowerCase();
+  return /usage.?limit|rate.?limit|too many requests|limit reached/.test(text);
+}
+
+function rateLimitCooldown(err, j, headers) {
+  // cooldown: resets_at / resets_in_seconds in body, or Retry-After header, else 5 minutes
+  let cooldownUntil = 0;
+  const resetsAt = (isPlainObject(err) && (err.resets_at ?? err.resetsAt)) ?? j?.resets_at ?? j?.resetsAt ?? null;
+  const resetsIn = (isPlainObject(err) && (err.resets_in_seconds ?? err.resetsInSeconds)) ?? j?.resets_in_seconds ?? null;
+  if (Number.isFinite(Number(resetsAt)) && Number(resetsAt) > 0) {
+    const v = Number(resetsAt);
+    cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
+  } else if (Number.isFinite(Number(resetsIn)) && Number(resetsIn) > 0) {
+    cooldownUntil = Date.now() + Number(resetsIn) * 1000;
+  }
+  const ra = headers?.["retry-after"];
+  if (!cooldownUntil && ra != null) {
+    const v = Array.isArray(ra) ? ra[0] : ra;
+    if (Number.isFinite(Number(v))) cooldownUntil = Date.now() + Number(v) * 1000;
+    else { const t = Date.parse(v); if (Number.isFinite(t)) cooldownUntil = t; }
+  }
+  if (!cooldownUntil || cooldownUntil < Date.now() + 1000) cooldownUntil = Date.now() + 5 * 60 * 1000;
+  // cap far-future resets to 24h
+  return Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
+}
+
 function classifyHttpFailure(status, text, headers) {
   const j = safeParseJson(text);
   const err = j?.error && !Array.isArray(j.error) ? j.error : (Array.isArray(j?.detail) ? null : j?.detail);
   const code = (isPlainObject(err) && (err.code || err.type)) || j?.code || (isPlainObject(j?.detail) ? j.detail.code : null) || null;
   let message = (isPlainObject(err) && err.message) || (typeof j?.detail === "string" ? j.detail : null) || (isPlainObject(j?.error) && j.error.message) || (j ? JSON.stringify(j).slice(0, 800) : text.slice(0, 800)) || `upstream HTTP ${status}`;
   if (status === 401) return { ok: false, status, unauthorized: true, retryable: true, code: code || "unauthorized", message, bodyText: text, type: "authentication_error" };
-  if (status === 429) {
-    // cooldown: resets_at / resets_in_seconds in body, or Retry-After header, else 5 minutes
-    let cooldownUntil = 0;
-    const resetsAt = (isPlainObject(err) && (err.resets_at ?? err.resetsAt)) ?? j?.resets_at ?? j?.resetsAt ?? null;
-    const resetsIn = (isPlainObject(err) && (err.resets_in_seconds ?? err.resetsInSeconds)) ?? j?.resets_in_seconds ?? null;
-    if (Number.isFinite(Number(resetsAt)) && Number(resetsAt) > 0) {
-      const v = Number(resetsAt);
-      cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
-    } else if (Number.isFinite(Number(resetsIn)) && Number(resetsIn) > 0) {
-      cooldownUntil = Date.now() + Number(resetsIn) * 1000;
-    }
-    const ra = headers?.["retry-after"];
-    if (!cooldownUntil && ra != null) {
-      const v = Array.isArray(ra) ? ra[0] : ra;
-      if (Number.isFinite(Number(v))) cooldownUntil = Date.now() + Number(v) * 1000;
-      else { const t = Date.parse(v); if (Number.isFinite(t)) cooldownUntil = t; }
-    }
-    if (!cooldownUntil || cooldownUntil < Date.now() + 1000) cooldownUntil = Date.now() + 5 * 60 * 1000;
-    // cap far-future resets to 24h
-    cooldownUntil = Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
-    return { ok: false, status, rateLimited: true, retryable: true, code: code || "rate_limit_exceeded", message, bodyText: text, cooldownUntil, type: "rate_limit_error" };
+  const limitText = `${code || ""} ${message || ""}`;
+  const isLimitError = /(usage.?limit|rate.?limit|too many requests|limit reached)/i.test(limitText);
+  if (status === 429 || isLimitError) {
+    return { ok: false, status, rateLimited: true, retryable: true, code: code || (status === 429 ? "rate_limit_exceeded" : "usage_limit_reached"), message, bodyText: text, cooldownUntil: rateLimitCooldown(err, j, headers), type: "rate_limit_error" };
   }
   if (status >= 500) return { ok: false, status, retryable: true, code: code || `http_${status}`, message, bodyText: text, type: "server_error" };
   return { ok: false, status, terminal: true, retryable: false, code: code || `http_${status}`, message, bodyText: text, type: "invalid_request_error" };
@@ -3163,6 +3258,8 @@ async function handleResponses(req, res, rawBody, kind) {
         acc.cooldownReason = null;
         touchSession(sessionID, acc.id, model);
         runtime.updated = Date.now();
+        // Quota headers on a successful response may have just hit 100%.
+        maybeRotateActiveFromQuota("quota").catch(() => {});
         if (!wantsStream) {
           const out = isChat ? chatCompletionFromResponse(result.response, model) : result.response;
           sendJson(res, 200, out);
@@ -3174,7 +3271,6 @@ async function handleResponses(req, res, rawBody, kind) {
 
       // Failure handling
       lastFailure = { ...result };
-      if (clientFinished && result.delivered) { tried.add(acc.id); break; }
       pushRecentError({
         kind: result.committed ? "post_commit" : "upstream",
         status: result.status ?? null, account: acc.label, model, sessionID,
@@ -3182,6 +3278,33 @@ async function handleResponses(req, res, rawBody, kind) {
       });
       log(`req ${reqId} attempt ${attempt} failed: account=${acc.label} status=${result.status ?? "-"} code=${result.code || "-"} msg=${String(result.message || "").slice(0, 180)}`);
 
+      if (result.rateLimited || isUsageLimitResult(result)) {
+        // Usage-limit / 429: cool the account (when a reset time is known) and, if
+        // it was the active account, switch active to the next account with quota.
+        if (result.cooldownUntil) {
+          acc.cooldownUntil = Math.max(acc.cooldownUntil || 0, result.cooldownUntil);
+          acc.cooldownReason = result.code || "usage_limit_reached";
+        }
+        tried.add(acc.id);
+        log(`req ${reqId}: account ${acc.label} cooling until ${acc.cooldownUntil ? new Date(acc.cooldownUntil).toISOString() : "?"} (${acc.cooldownReason})`);
+        const currentActive = visibleAccountFor(activeAccount.id) || visibleAccounts()[0];
+        if (currentActive && currentActive.id === acc.id) {
+          const sw = await rotateActiveAccount("usage_limit", { sessionID });
+          if (sw.ok) {
+            log(`req ${reqId}: auto-switched active account to ${sw.label} (${sw.active})`);
+            // Keep the exhausted account out of rotation until its window resets.
+            if (!acc.cooldownUntil) {
+              const resetAt = Number(acc.quota?.primaryResetAt) || Number(acc.quota?.secondaryResetAt) || 0;
+              acc.cooldownUntil = resetAt > Date.now() ? resetAt : Date.now() + 5 * 60 * 1000;
+              acc.cooldownReason = result.code || "usage_limit_reached";
+              log(`req ${reqId}: ${acc.label} cooled until ${new Date(acc.cooldownUntil).toISOString()} (${acc.cooldownReason})`);
+            }
+          }
+        }
+        if (clientFinished && result.delivered) break;
+        continue;
+      }
+      if (clientFinished && result.delivered) { tried.add(acc.id); break; }
       if (result.unauthorized) {
         if (!acc._didForceRefresh) {
           acc._didForceRefresh = true;
@@ -3190,12 +3313,6 @@ async function handleResponses(req, res, rawBody, kind) {
           continue;
         }
         tried.add(acc.id);
-        continue;
-      }
-      if (result.rateLimited) {
-        if (result.cooldownUntil) { acc.cooldownUntil = Math.max(acc.cooldownUntil || 0, result.cooldownUntil); acc.cooldownReason = result.code || "rate_limited"; }
-        tried.add(acc.id);
-        log(`req ${reqId}: account ${acc.label} cooling until ${acc.cooldownUntil ? new Date(acc.cooldownUntil).toISOString() : "?"} (${acc.cooldownReason})`);
         continue;
       }
       if (result.terminal && !result.retryable) {
@@ -3322,6 +3439,12 @@ async function handleRequest(req, res) {
     }
     return sendJson(res, 200, seriesReport(win, bucket));
   }
+  if (method === "POST" && p === "/switch") {
+    let j = {};
+    try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
+    const id = typeof j.account === "string" ? j.account : typeof j.id === "string" ? j.id : typeof j.switch === "string" ? j.switch : "";
+    return sendJson(res, 200, id && id !== "next" ? await setActiveAccount(id) : await rotateActiveAccount("api"));
+  }
   if (method === "POST" && (p === "/accounts" || p === "/keys")) {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
@@ -3336,6 +3459,8 @@ async function handleRequest(req, res) {
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
     if (typeof j.setActive === "string") return sendJson(res, 200, await setActiveAccount(j.setActive));
     if (typeof j.active === "string") return sendJson(res, 200, await setActiveAccount(j.active));
+    if (typeof j.switch === "string") return sendJson(res, 200, j.switch === "next" ? await rotateActiveAccount("api") : await setActiveAccount(j.switch));
+    if (j.switch === true || j.next === true) return sendJson(res, 200, await rotateActiveAccount("api"));
     if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: visibleAccounts().map(accountSummary) }); }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
@@ -3626,6 +3751,7 @@ export const CodexRpc = {
     codexLogin: { input: rpcSchema, output: rpcSchema },
     logoutAccount: { input: rpcSchema, output: rpcSchema },
     setActiveAccount: { input: rpcSchema, output: rpcSchema },
+    switchAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
 
@@ -3658,6 +3784,10 @@ export default {
           codexLogin: async (input) => jsonSafe(await codexLoginFor(input?.account || input?.id || "")),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
           setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
+          switchAccount: async (input) => {
+            const id = input?.account || input?.id || (typeof input?.switch === "string" ? input.switch : "");
+            return jsonSafe(id && id !== "next" ? await setActiveAccount(id) : await rotateActiveAccount("rpc"));
+          },
         });
       }
     } catch (e) { log(`could not register the RPC surface: ${e?.stack || e}`); }
@@ -3667,6 +3797,13 @@ export default {
     ensureAccountsFresh({ force: true });
     syncOpenCodeIdentities({ force: true }).catch((e) => log(`opencode identity sync failed: ${e?.message || e}`));
     startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));
+    // Keep plan quota fresh (and auto-switch at 100%) even when no dashboard polls /status.
+    if (!globalThis.__codexProxyQuotaTimer) {
+      globalThis.__codexProxyQuotaTimer = setInterval(() => {
+        refreshAllQuotas().catch((e) => log(`periodic quota refresh failed: ${e?.message || e}`));
+      }, 30_000);
+      globalThis.__codexProxyQuotaTimer.unref?.();
+    }
     refreshCatalog().then(() => registerProvider(ctx, port)).catch((e) => log(`catalog/register failed: ${e?.stack || e}`));
     // Do NOT shut down the shared HTTP server here: OpenCode V2 calls setup() per
     // location, so a location unload/reload disposing its plugin instance must not
@@ -3690,6 +3827,7 @@ export const __test = {
   estimateCost,
   opencodeCostFor,
   isDefaultDisabledModel,
+  quotaExhausted,
   PRICING,
   stableUuid,
   parseAccountFile,

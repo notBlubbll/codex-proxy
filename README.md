@@ -238,9 +238,16 @@ Every identity in the pool is used as follows:
   `session_id` headers are derived from the OpenCode session, so a session keeps hitting the same
   prompt cache (observed ~99% cached input on follow-up turns).
 - **Quota + failover.** `x-codex-primary/secondary-used-percent`, window minutes, reset times and
-  plan type are captured from upstream response headers. A 429 (e.g. `usage_limit_reached`) puts that
-  identity on cooldown until its reset and the request fails over to another usable identity; the pin
-  moves too. When none is usable, the real 429 error is returned.
+  plan type are captured from upstream response headers (and refreshed from `wham/usage` every ~60s
+  by a 30s background check). A 429 or usage-limit error (including an HTTP 400 with "ChatGPT usage
+  limit reached…") puts that identity on cooldown until its reset and the request fails over to
+  another usable identity; the pin moves too. When none is usable, the real 429 error is returned.
+- **Auto-switch active account at 100%.** When the active account's 5-hour (or weekly) window reaches
+  100% — or it returns a usage-limit error — codex-proxy automatically switches the active account to
+  the next visible identity (acc1 → acc2 → …) that still has quota left, repins live sessions, and
+  activates the matching OpenCode credential. Exhausted identities are skipped by selection until
+  their reset time passes. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next
+  with quota) / `{"switch":"<account-id>"}` (specific account).
 
 ## Usage dashboard (OpenCode Desktop)
 
@@ -323,13 +330,14 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
 | `GET /status` | active streams, retries, identities (masked label + full email for hover tooltips), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
-| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to emulated Codex OAuth), `{"codexLogin":true,"account":"<id>"}` (emulated Codex OAuth for an unconfirmed account), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to emulated Codex OAuth), `{"codexLogin":true,"account":"<id>"}` (emulated Codex OAuth for an unconfirmed account), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"switch":true}` / `{"switch":"next"}` (next account with quota), `{"switch":"acc-…" \| "oc-cred_…"}` (specific account), `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /switch` | switch active account: `{}` / `{"next":true}` → next with quota; `{"account":"acc-…" \| "oc-cred_…"}` → specific account |
 | `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |
 | `GET /health` | liveness |
 
 The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`,
-`accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`).
+`accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`, `switchAccount`).
 
 ## Usage, cost and stored files
 

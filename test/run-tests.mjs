@@ -322,6 +322,12 @@ await test("estimateCost: per-model pricing, cache discount and >272k tier", () 
     const c = T.opencodeCostFor(id)[0];
     assert.ok(c.input > 0 && c.output > 0, `opencode cost ${id}`);
   }
+  // quota exhaustion: 100% in a live window (5h or weekly), fresh again after reset
+  const now = Date.now();
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now + 3600e3 } }), true);
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now - 1000 } }), false);
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 99, primaryResetAt: now + 3600e3 } }), false);
+  assert.equal(T.quotaExhausted({ quota: { secondaryUsedPercent: 100, secondaryResetAt: now + 3600e3 } }), true);
 });
 
 await test("parseAccountFile: Codex and CLIProxyAPI formats", () => {
@@ -1267,6 +1273,64 @@ await test("it: Set active account prefers it for new sessions and reports activ
     assert.equal(usedAuth, `Bearer ${B.tokens.access_token}`);
     const st = await (await fetch(`${proxy.base}/status`)).json();
     assert.equal(st.pins.find((p) => p.session === "ses_active_new").account, idB);
+  } finally {
+    await proxy.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+    mock.server.close();
+  }
+});
+
+await test("it: usage limit auto-switches active account + switch API", async () => {
+  const mock = await startMock();
+  const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "from B" });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-switch-"));
+  const extraDir = path.join(dir, "extra");
+  fs.mkdirSync(extraDir, { recursive: true });
+  const A = codexAuthFile({ email: "aa@example.com", accountId: "acct-aa", refreshToken: "rt-aa", expiresInSec: 7200 });
+  const B = codexAuthFile({ email: "bb@example.com", accountId: "acct-bb", refreshToken: "rt-bb", expiresInSec: 7200 });
+  fs.writeFileSync(path.join(extraDir, "a.json"), JSON.stringify(A));
+  fs.writeFileSync(path.join(extraDir, "b.json"), JSON.stringify(B));
+  mock.state.handler = (body, headers, res) => {
+    if (headers.authorization === `Bearer ${A.tokens.access_token}`) {
+      res.writeHead(400, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "ChatGPT usage limit reached. Check ChatGPT Settings → Usage for details.", type: "invalid_request_error" } }));
+      return;
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    for (const b of blocks) res.write(b);
+    res.end();
+  };
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_AUTH_DIR: extraDir });
+  try {
+    const accs = await (await fetch(`${proxy.base}/accounts`)).json();
+    const idA = accs.accounts.find((x) => x.source === "a.json").id;
+    const idB = accs.accounts.find((x) => x.source === "b.json").id;
+    const post = (pathname, body) => fetch(`${proxy.base}${pathname}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    // switch API: explicit account and next-available
+    let j = await (await post("/accounts", { setActive: idA })).json();
+    assert.equal(j.active, idA);
+    j = await (await post("/switch", {})).json();
+    assert.equal(j.ok, true);
+    assert.equal(j.active, idB);
+    j = await (await post("/switch", { account: idA })).json();
+    assert.equal(j.active, idA);
+    j = await (await post("/accounts", { switch: true })).json();
+    assert.equal(j.active, idB);
+    await post("/switch", { account: idA });
+    // a usage-limit error (even HTTP 400 with that message) cools A, fails over
+    // to B and switches the active account to B
+    const r = await fetch(`${proxy.base}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json", "x-opencode-session-id": "ses_auto_switch" },
+      body: JSON.stringify({ model: "gpt-5.6-luna", input: "hi", stream: false }),
+    });
+    assert.equal(r.status, 200);
+    const out = await r.json();
+    assert.equal(out.output[0].content[0].text, "from B");
+    const st = await (await fetch(`${proxy.base}/status`)).json();
+    assert.equal(st.accounts.find((x) => x.id === idB).active, true, "active switched to B");
+    assert.equal(st.accounts.find((x) => x.id === idA).active, false);
+    assert.equal(st.accounts.find((x) => x.id === idA).cooling, true, "A cooled");
+    assert.equal(st.pins.find((p) => p.session === "ses_auto_switch").account, idB);
   } finally {
     await proxy.stop();
     fs.rmSync(dir, { recursive: true, force: true });
