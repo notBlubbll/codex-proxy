@@ -1749,7 +1749,7 @@ function hasRetryableAccount() {
   return visibleAccounts().some((a) => selectableAccount(a, now));
 }
 
-// Local tokens this account used through codex-proxy in the last 5h / 7d. Used
+// Local tokens used through codex-proxy or native OpenAI in the last 5h / 7d. Used
 // for "unconfirmed" OpenCode token-sharing accounts (no Codex login yet), whose
 // access tokens cannot read ChatGPT's wham/usage plan-quota endpoint.
 function localUsageFor(acc) {
@@ -1758,8 +1758,8 @@ function localUsageFor(acc) {
   const email = String(acc?.email || "").trim().toLowerCase();
   const id = acc?.id;
   let tokens5h = 0, requests5h = 0, tokens7d = 0, requests7d = 0;
-  for (const r of usage.records) {
-    const match = r.account === id || (email && String(r.accountLabel || "").trim().toLowerCase() === email);
+  for (const r of usageRecords()) {
+    const match = r.account === id || (email && String(usageAccountLabel(r) || "").trim().toLowerCase() === email);
     if (!match) continue;
     const age = now - r.t;
     if (age > 7 * 24 * 3600 * 1000) continue;
@@ -2015,6 +2015,97 @@ function loadUsage() {
   for (const r of records) addToLifetime(usage.lifetime, r);
 }
 
+// Native OpenAI requests bypass the proxy. Keep their history in memory, separate
+// from the proxy JSONL: OpenCode's "codex" rows already exist in that ledger.
+const nativeUsage = (globalThis.__codexProxyNativeUsage ||= {
+  records: [], syncedAt: 0, retryAt: 0, pending: null,
+});
+
+function usageRecords() {
+  return nativeUsage.records.length ? usage.records.concat(nativeUsage.records) : usage.records;
+}
+
+function usageAccountLabel(r) {
+  return r.accountLabel || accounts.get(r.account)?.email;
+}
+
+async function readNativeUsage(file, now) {
+  const cutoff = now - USAGE_RETENTION_MS;
+  // Re-read the tail to include steps that were in flight on the last poll.
+  const since = Math.max(cutoff, nativeUsage.syncedAt - 3600_000);
+  const records = new Map();
+  for (const r of nativeUsage.records) {
+    if (r.t >= cutoff && r.t < since) records.set(r.key, r);
+  }
+  const db = typeof Bun !== "undefined"
+    ? new (await import("bun:sqlite")).Database(file, { readonly: true })
+    : new (await import("node:sqlite")).DatabaseSync(file, { readOnly: true });
+  try {
+    // Project only accounting fields. Never load message content into the plugin.
+    const stmt = db.prepare(`
+      SELECT id, time_created AS t,
+        json_extract(data, '$.native.responseId') AS response_id,
+        json_extract(data, '$.credentialID') AS credential,
+        json_extract(data, '$.model.id') AS model,
+        json_extract(data, '$.tokens') AS tokens,
+        json_extract(data, '$.time.firstToken') AS first_token,
+        json_extract(data, '$.time.completed') AS completed
+      FROM session_message
+      WHERE time_created >= ? AND time_created < ? AND type = 'assistant'
+        AND json_valid(data) AND json_extract(data, '$.model.providerID') = 'openai'
+        AND json_extract(data, '$.tokens') IS NOT NULL
+      ORDER BY time_created`);
+    // Bound each synchronous indexed read and yield during the initial backfill.
+    for (let from = since; from <= now;) {
+      const end = Math.min(now + 1, from + 3 * 3600_000);
+      for (const row of stmt.all(from, end)) {
+        const key = row.response_id || row.id;
+        if (!row.model || !row.completed || records.has(key)) continue;
+        const tokens = safeParseJson(row.tokens);
+        if (!tokens) continue;
+        // V2 reports disjoint token counts. Responses includes cache in input
+        // and reasoning in output, so restore those totals exactly once.
+        const cached = Number(tokens.cache?.read) || 0;
+        const cacheWrite = Number(tokens.cache?.write) || 0;
+        const reasoning = Number(tokens.reasoning) || 0;
+        const input = (Number(tokens.input) || 0) + cached + cacheWrite;
+        const output = (Number(tokens.output) || 0) + reasoning;
+        if (input + output <= 0) continue;
+        const r = {
+          key, t: row.t, account: row.credential ? `oc-${row.credential}` : null,
+          model: row.model, input, output, cached, cacheWrite, reasoning, total: input + output,
+          ms: Math.max(0, row.completed - row.t), ttftMs: Math.max(0, row.first_token - row.t),
+        };
+        r.cost = estimateCost(r.model, r);
+        records.set(key, r);
+      }
+      from = end;
+      if (from <= now) await new Promise((resolve) => setImmediate(resolve));
+    }
+  } finally {
+    db.close();
+  }
+  nativeUsage.records = [...records.values()];
+  nativeUsage.syncedAt = now;
+  nativeUsage.retryAt = 0;
+}
+
+function refreshNativeUsage() {
+  const now = Date.now();
+  if (nativeUsage.pending) return nativeUsage.pending;
+  if (now < nativeUsage.retryAt || now - nativeUsage.syncedAt < 3000) return;
+  const override = process.env.CODEX_PROXY_OPENCODE_DB;
+  if (override === "off" || (!override && !globalThis.__codexProxyPluginCtx)) return;
+  const file = override || path.join(process.env.XDG_DATA_HOME || path.join(HOME, ".local", "share"), "opencode", "opencode.db");
+  if (!fs.existsSync(file)) return;
+  nativeUsage.pending = readNativeUsage(file, now).catch((e) => {
+    // Older OpenCode schemas and temporary locks must not break proxy reports.
+    nativeUsage.retryAt = Date.now() + 60_000;
+    log(`native OpenAI usage unavailable: ${e?.message || e}`);
+  }).finally(() => { nativeUsage.pending = null; });
+  return nativeUsage.pending;
+}
+
 // API-equivalent USD pricing per 1M tokens (models.dev `openai` catalog, Dec 2026).
 // ChatGPT subscriptions are flat-rate; this is the estimated cost of the same tokens
 // on the OpenAI API, shown in the dashboard for comparison.
@@ -2052,7 +2143,7 @@ const PRICING = loadPricing();
 
 function pricingFor(model) {
   const id = String(model || "").toLowerCase().replace(/^codex\//, "");
-  return PRICING[id] || null;
+  return PRICING[id] || PRICING[id.replace(/-fast$/, "")] || null;
 }
 
 // Older 6.x models are hidden in OpenCode by default: all 6.0 models, plus any
@@ -2195,6 +2286,7 @@ function rewriteUsageFile() {
 
 function usageReport() {
   loadUsage();
+  const records = usageRecords();
   const now = Date.now();
   const sinceMap = {
     "24u": utcDayStart(now),
@@ -2208,13 +2300,13 @@ function usageReport() {
     const agg = emptyAgg();
     const perModel = {};
     const perAccount = {};
-    for (const r of usage.records) {
+    for (const r of records) {
       if (r.t < since) continue;
       addAgg(agg, r, 1);
       const mk = r.model || "unknown";
       if (!perModel[mk]) perModel[mk] = emptyAgg();
       addAgg(perModel[mk], r, 1);
-      const ak = r.accountLabel || r.account || "unknown";
+      const ak = usageAccountLabel(r) || r.account || "unknown";
       if (!perAccount[ak]) perAccount[ak] = emptyAgg();
       addAgg(perAccount[ak], r, 1);
     }
@@ -2224,13 +2316,7 @@ function usageReport() {
     out.windows[name] = { ...agg, perModel, perAccount };
     out.models[name] = perModel;
   }
-  const life = {};
-  for (const [m, raw] of Object.entries(usage.lifetime || {})) {
-    const agg = emptyAgg();
-    for (const k of Object.keys(agg)) agg[k] = Number(raw?.[k]) || 0;
-    life[m] = finalizeAgg(agg);
-  }
-  out.lifetime = life;
+  out.lifetime = out.windows.all.perModel;
   return out;
 }
 
@@ -2244,7 +2330,7 @@ function seriesWindowFor(key) {
     case "7d": return { since: now - 7 * 24 * 3600000, bucketMs: 6 * 3600000 };
     case "30d": return { since: now - 30 * 24 * 3600000, bucketMs: 24 * 3600000 };
     default: {
-      const first = usage.records.length ? usage.records[0].t : now;
+      const first = Math.min(usage.records[0]?.t ?? now, nativeUsage.records[0]?.t ?? now);
       const span = Math.max(24 * 3600000, now - first);
       const bucketMs = span > 120 * 24 * 3600000
         ? Math.ceil(span / 120 / 86400000) * 86400000
@@ -2265,7 +2351,7 @@ function seriesReport(windowKey = "24h", bucketOverride = 0) {
   const buckets = Array.from({ length: count }, (_, i) => ({
     t: start + i * bucketMs, requests: 0, input: 0, output: 0, reasoning: 0, cached: 0, tokens: 0, cost: 0, byModel: {},
   }));
-  for (const r of usage.records) {
+  for (const r of usageRecords()) {
     if (r.t < since) continue;
     const idx = Math.min(count - 1, Math.floor((r.t - start) / bucketMs));
     if (idx < 0) continue;
@@ -2309,7 +2395,7 @@ function panelSeriesReport(windowName = "24h", binCount = 36) {
     });
   }
   const byModel = new Array(bins);
-  for (const r of usage.records) {
+  for (const r of usageRecords()) {
     if (r.t < since || r.t > now) continue;
     const bi = Math.min(bins - 1, Math.floor((r.t - since) / binMs));
     if (bi < 0) continue;
@@ -2343,7 +2429,7 @@ function statusReport() {
   ensureAccountsFresh();
   loadUsage();
   const now = Date.now();
-  const today = usage.records.filter((r) => now - r.t < 24 * 3600 * 1000);
+  const today = usageRecords().filter((r) => now - r.t < 24 * 3600 * 1000);
   const todayAgg = emptyAgg();
   for (const r of today) addAgg(todayAgg, r, 1);
   const live = [];
@@ -3490,6 +3576,7 @@ async function handleRequest(req, res) {
     return res.end();
   }
   if (method === "GET" && (p === "/health" || p === "/healthz")) return sendJson(res, 200, { ok: true, service: "codex-proxy", version: VERSION });
+  if (method === "GET" && ["/status", "/accounts", "/keys", "/usage", "/usage/series"].includes(p)) await refreshNativeUsage();
   if (method === "GET" && p === "/status") { await syncOpenCodeIdentities(); await refreshAllQuotas(); return sendJson(res, 200, statusReport()); }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
@@ -3852,16 +3939,22 @@ export default {
       if (ctx?.rpc?.register) {
         await ctx.rpc.register(CodexRpc, {
           status: async () => {
+            await refreshNativeUsage();
             await syncOpenCodeIdentities();
             await refreshAllQuotas();
             return jsonSafe(statusReport());
           },
-          usage: async () => jsonSafe(usageReport()),
+          usage: async () => {
+            await refreshNativeUsage();
+            return jsonSafe(usageReport());
+          },
           series: async (input) => {
+            await refreshNativeUsage();
             const report = panelSeriesReport(input?.window, input?.bins);
             return report ? jsonSafe(report) : {};
           },
           accounts: async () => {
+            await refreshNativeUsage();
             ensureAccountsFresh();
             await syncOpenCodeIdentities();
             await refreshAllQuotas();
@@ -3881,6 +3974,7 @@ export default {
 
     loadState();
     loadUsage();
+    refreshNativeUsage();
     ensureAccountsFresh({ force: true });
     syncOpenCodeIdentities({ force: true }).catch((e) => log(`opencode identity sync failed: ${e?.message || e}`));
     startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));

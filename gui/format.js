@@ -103,6 +103,7 @@ function displayName(id) {
   if (!raw) return "";
   const short = raw.slice(raw.lastIndexOf("/") + 1);
   if (KNOWN_NAMES[short]) return KNOWN_NAMES[short];
+  if (/^gpt-.*-fast$/.test(short)) return `${displayName(short.slice(0, -5))} Fast`;
   for (const [re, render] of PATTERNS) {
     const m = short.match(re);
     if (m) return render(m);
@@ -116,7 +117,7 @@ function familyOf(id) {
   if (s.includes("astra")) return "astra";
   if (s.includes("luna")) return "luna";
   if (s.includes("terra")) return "terra";
-  if (/^gpt-[\d.]+-sol$/.test(s) || /(^|[-/])sol$/.test(s)) return "sol";
+  if (/(^|[-/])sol(-fast)?$/.test(s)) return "sol";
   if (/(gpt|openai|codex)/.test(s)) return "gpt";
   return "other";
 }

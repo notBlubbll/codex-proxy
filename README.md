@@ -346,17 +346,26 @@ The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`,
 
 ## Usage, cost and stored files
 
-Usage comes from the upstream's own `usage` in the terminal `response.completed` event and is written
+Proxy usage comes from the upstream's `usage` in the terminal `response.completed` event and is written
 to `.codex-usage.jsonl` (pruned at 30 days / 5 MB) and `.codex-usage.json`. All runtime files live
 next to `index.js` by default: `.codex-proxy.json` (pins/sessions), `.codex-proxy.log`,
 `.codex-models.json` (catalog cache) and `accounts/` (cached identities, mode 0600).
 
-**Cost.** ChatGPT bills the subscription flat-rate, so each request also stores an **estimated
+In plugin mode, the dashboard and `/usage` also include up to 30 days of native `openai` activity
+across local OpenCode V2 projects. The plugin reads accounting fields from `session_message` in
+read-only mode and keeps the results in memory. It skips `codex` rows already covered by the proxy
+and counts each native response ID once. Input includes cache reads and writes; output includes
+reasoning. The Today window starts at UTC midnight. Usage from other devices or the ChatGPT website
+is only reflected in the separate plan quota bars. If the local database is unavailable, the proxy
+keeps serving its own ledger and the last successful native snapshot.
+
+**Cost.** ChatGPT bills the subscription flat-rate, so each request also has an **estimated
 API-equivalent cost** (`cost`, USD) computed from models.dev `openai` pricing per 1M tokens: uncached
 input at the input rate, cached input at the cache-read rate, cache writes at the cache-write rate,
 output at the output rate, and the doubled `>272k` context tier when a request's input exceeds 272,000
 tokens. Pricing covers every current Codex catalog model (`gpt-5.6-*`, `gpt-6*`, `gpt-5.5`,
-`gpt-reserve`, `codex-auto-review`); unknown models cost 0. Override or add rates with
+`gpt-reserve`, `codex-auto-review`); Fast variants use the base model's rates unless overridden.
+Unknown models cost 0. Override or add rates with
 `CODEX_PROXY_PRICING="model=in/out/cached[/write],…"` (USD per 1M tokens). Older usage records without
 a `cost` field are priced on load.
 
@@ -370,6 +379,7 @@ a `cost` field are priced on load.
 | `CODEX_HOME` | `~/.codex` |
 | `CODEX_PROXY_AUTH_DIR` / `CODEX_PROXY_AUTH_FILES` | extra account sources |
 | `CODEX_PROXY_STATE` / `CODEX_PROXY_USAGE_JSONL` / `CODEX_PROXY_USAGE_JSON` / `CODEX_PROXY_LOG` | files next to `index.js` |
+| `CODEX_PROXY_OPENCODE_DB` | plugin: `$XDG_DATA_HOME/opencode/opencode.db` (defaults to `~/.local/share/opencode/opencode.db`); standalone: `off`. Set a path to override or `off` for proxy-only counts. |
 | `CODEX_PROXY_ACCOUNTS_DIR` | cached identities directory (default `accounts/` next to the state file) |
 | `CODEX_PROXY_PRICING` | `model=in/out/cached[/write],…` USD per 1M tokens, overrides the models.dev table |
 | `CODEX_PROXY_CLIENT_VERSION` | `0.180.0` |

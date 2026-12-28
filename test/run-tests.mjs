@@ -479,6 +479,7 @@ async function startProxy(mockPort, extraEnv = {}) {
     CODEX_PROXY_STDERR: "0",
     CODEX_PROXY_QUIET: "1",
     CODEX_PROXY_USAGE_URL: "off",
+    CODEX_PROXY_OPENCODE_DB: "off",
     ...extraEnv,
   };
   delete env.CODEX_PROXY_AUTH_FILES;
@@ -1106,6 +1107,62 @@ await test("it: usage windows (incl. Today) carry per-model stats + /usage/serie
   }
 });
 
+await test("it: native OpenAI history and proxy usage agree across counters and charts without duplicates", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-native-"));
+  const file = path.join(dir, "opencode.db");
+  const ledger = path.join(dir, "usage.jsonl");
+  const model = "gpt-6.3-astra";
+  const t = Date.now() - 5000;
+  const proxyLine = JSON.stringify({ t, model, input: 14, output: 20, total: 34 }) + "\n";
+  fs.writeFileSync(ledger, proxyLine);
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE session_message (id TEXT PRIMARY KEY, type TEXT, time_created INTEGER, data TEXT)");
+  const insert = db.prepare("INSERT INTO session_message VALUES (?, 'assistant', ?, ?)");
+  function add(id, providerID, at = t, responseId = id, name = model) {
+    insert.run(id, at, JSON.stringify({
+      model: { id: name, providerID }, credentialID: "cred_test", native: { responseId },
+      tokens: { input: 125, output: 9, reasoning: 61, cache: { read: 18152, write: 0 } },
+      time: { firstToken: at + 100, completed: at + 1000 },
+    }));
+  }
+  add("a", "openai");
+  add("fork", "openai", t, "a");
+  add("already-in-ledger", "codex");
+  add("other", "other-provider");
+  add("older", "openai", t - 2 * 86400_000, "older", model + "-fast");
+  add("expired", "openai", t - 31 * 86400_000);
+  db.close();
+  const mock = await startMock();
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_OPENCODE_DB: file, CODEX_PROXY_USAGE_JSONL: ledger });
+  try {
+    const get = async (url) => (await fetch(proxy.base + url)).json();
+    const [report, series, panel, status] = await Promise.all([
+      get("/usage"), get("/usage/series?window=24h"), get("/usage/series?window=24h&bins=48"), get("/status"),
+    ]);
+    const day = report.windows["24h"];
+    assert.equal(day.requests, 2);
+    assert.equal(day.perModel[model].total, 18347 + 34);
+    const native = day.perAccount["oc-cred_test"];
+    assert.equal(native.input, 18277);
+    assert.equal(native.output, 70);
+    assert.equal(native.cached, 18152);
+    assert.equal(native.reasoning, 61);
+    assert.equal(native.ttftMs, 100);
+    assert.equal(report.windows.all.requests, 3);
+    assert.equal(report.lifetime[model + "-fast"].cost, native.cost);
+    assert.ok(native.cost > 0);
+    assert.equal(status.today.total, day.total);
+    for (const bins of [series.buckets, panel.bins]) assert.equal(bins.reduce((sum, b) => sum + b.tokens, 0), day.total);
+    assert.equal((await get("/usage")).windows.all.requests, 3);
+    assert.equal(fs.readFileSync(ledger, "utf8"), proxyLine);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 await test("it: identities — capture, switch preserves old login, import, remove", async () => {
   const mock = await startMock();
   const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "identity ok" });
@@ -1401,6 +1458,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const panel = req(path.join(guiDir, "panel.js"));
     assert.equal(fmt.displayName("gpt-5.6-luna"), "GPT-5.6 Luna");
     assert.equal(fmt.displayName("gpt-6.3-astra"), "GPT-6.3 Astra");
+    assert.equal(fmt.displayName("gpt-6.3-astra-fast"), "GPT-6.3 Astra Fast");
     assert.equal(fmt.displayName("codex-auto-review"), "Codex Auto Review");
     assert.equal(fmt.familyOf("gpt-5.6-luna"), "luna");
     assert.equal(fmt.familyOf("gpt-5.6-sol"), "sol");
