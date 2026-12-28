@@ -209,7 +209,7 @@ never loses the previous one:
   read `wham/usage`.
 - **Unconfirmed accounts** — a token-sharing account with no Codex login for its email is marked
   **unconfirmed**. codex-proxy still tracks its usage locally (tokens/requests in 5h and 7d), but
-  the 5-hour / Weekly quota is shown as **"Unavailable due to no Codex login"** instead of a
+  the 5-hour / Weekly quota is shown as **"Usage not visible due to missing Codex auth"** instead of a
   percentage. Clicking **Codex login** confirms it and switches those blocks to real plan quota.
 - **Logout** — every row in the Accounts section has a **Logout** button (or call
   `POST /accounts {"logout": "<account-id>"}`). For `opencode` identities it revokes the token and
@@ -256,8 +256,8 @@ bottom:
   for the **active account** (or the first identity with quota data): clock icon, window label,
   percentage, threshold-coloured progress bar (`text-muted` → `status-warning` at 80% →
   `status-danger` at 100%), neutral identity label (`acc1`, `acc2`, …) and reset countdown. When the
-  active account is unconfirmed (no Codex login) they are replaced by **"Unavailable due to no Codex
-  login"**; a confirmed account with no quota reading yet shows a `—` placeholder.
+  active account is unconfirmed (no Codex login) they are replaced by **"Usage not visible due to
+  missing Codex auth"**; a confirmed account with no quota reading yet shows a `—` placeholder.
 - **Share rail + tile map** — "Tokens by model" squarified treemap; hover/pin a tile or model to
   filter the rest of the tab. Models are tinted by family (`astra` / `sol` / `terra` / `luna` / `gpt`).
 - **Over time** — time strip fed by `series` with `Requests` / `Tokens` / `Cost` modes, peak and total
@@ -269,7 +269,7 @@ bottom:
 - **Accounts** — the last section of the tab, with an **Add account** button next to the identity
   count. Each identity row shows a neutral label (`acc1`, `acc2`, … — the email is hidden and only
   appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars (or
-  **"Unavailable due to no Codex login"** for unconfirmed accounts, with local token counts in the
+  **"Usage not visible due to missing Codex auth"** for unconfirmed accounts, with local token counts in the
   row), a **Codex login** button for unconfirmed accounts, a **Set active** button (or an **Active**
   badge) and **Logout**. Setting an account active makes it the preferred identity for new sessions,
   repins live sessions to it, and activates the matching

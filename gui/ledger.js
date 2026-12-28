@@ -147,7 +147,7 @@ function accountHelp(a) {
   if (a.plan) bits.push(`plan ${a.plan}`);
   bits.push(a.opencode ? "OpenCode ChatGPT OAuth" : a.primary ? "live Codex login" : a.cached ? "cached identity" : a.source || "file");
   if (a.confirmed === false) {
-    bits.push("unconfirmed (no Codex login) — 5h/Weekly quota unavailable");
+    bits.push("unconfirmed — usage not visible due to missing Codex auth");
     const w5 = a.windows.find((w) => w.id === "fiveHour");
     const wk = a.windows.find((w) => w.id === "week");
     if (w5) bits.push(`local 5h ${fmt.fmtTokens(w5.tokens || 0)} tokens`);
@@ -173,7 +173,7 @@ function buildQuotaBlocks(env, view, pal, v, innerW) {
       [
         ui.row({ w: "full", gap: 6, align: "center" }, compact([
           ui.icon("clock", { size: 13, color: "icon-weak" }),
-          ui.text("Unavailable due to no Codex login", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
+          ui.text("Usage not visible due to missing Codex auth", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
           v.quotaAccount ? ui.text(v.quotaAccount, { ...TINY, tabular: true, color: "text-faint", noWrap: true }) : null,
         ])),
         ui.text("5-hour and Weekly quota need a Codex login for this account.", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
@@ -276,8 +276,8 @@ function buildAccounts(env, view, pal, v, innerW) {
       );
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
       const quotaRow = a.confirmed === false
-        ? ui.row({ w: "full", px: 12, pl: 31, h: 16, align: "center", help: `Unavailable due to no Codex login. Local usage: ${fmt.fmtTokens(w5 ? w5.tokens : 0)} tokens in 5h, ${fmt.fmtTokens(wk ? wk.tokens : 0)} tokens in 7d.` }, [
-            ui.text("Unavailable due to no Codex login", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+        ? ui.row({ w: "full", px: 12, pl: 31, h: 16, align: "center", help: `Usage not visible due to missing Codex auth. Local usage: ${fmt.fmtTokens(w5 ? w5.tokens : 0)} tokens in 5h, ${fmt.fmtTokens(wk ? wk.tokens : 0)} tokens in 7d.` }, [
+            ui.text("Usage not visible due to missing Codex auth", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ])
         : ui.row({ w: "full", px: 12, pl: 31, gap: 10, align: "center" }, [
             accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
