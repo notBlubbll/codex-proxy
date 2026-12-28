@@ -219,6 +219,10 @@ await test("error classification: in-band + HTTP", () => {
   assert.equal(e2.retryable, false);
   const e3 = T.extractInBandError({ type: "error", code: "server_error", message: "overloaded" });
   assert.equal(e3.retryable, true);
+  const busy = T.extractInBandError({ type: "error", code: "server_error", message: "Temporarily unavailable, try again" });
+  assert.equal(busy.retryable, true);
+  assert.equal(busy.rateLimited, false);
+  assert.equal(T.classifyHttpFailure(400, '{"error":{"message":"Context limit reached"}}', {}).terminal, true);
   const f401 = T.classifyHttpFailure(401, "{\"error\":{\"message\":\"bad token\"}}", {});
   assert.equal(f401.unauthorized, true);
   const f429 = T.classifyHttpFailure(429, "{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"limit\",\"resets_in_seconds\":30}}", {});
@@ -226,6 +230,11 @@ await test("error classification: in-band + HTTP", () => {
   assert.ok(f429.cooldownUntil > Date.now() + 20_000);
   const f429r = T.classifyHttpFailure(429, "{}", { "retry-after": "12" });
   assert.ok(f429r.cooldownUntil > Date.now() + 8_000);
+  const reset = Date.now() + 4 * 86400_000;
+  assert.equal(T.classifyHttpFailure(429, JSON.stringify({ error: { resets_at: reset } }), { "retry-after": "5" }).cooldownUntil, reset);
+  const stale = T.classifyHttpFailure(429, '{"error":{"resets_at":123,"resets_in_seconds":40}}', {});
+  assert.ok(Math.abs(stale.cooldownUntil - Date.now() - 40_000) < 1000);
+  assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, updatedAt: Date.now() - 301_000 } }), false);
   const f400 = T.classifyHttpFailure(400, "{\"detail\":\"The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"model_not_found\",\"message\":\"not supported\"}}", {});
   assert.equal(f400.terminal, true); assert.equal(f400.code, "model_not_found");
   const f503 = T.classifyHttpFailure(503, "down", {});
@@ -735,12 +744,77 @@ await test("it: 429 cools the pinned account and fails over to the second accoun
     const sa = st.accounts.find((x) => x.id === idA), sb = st.accounts.find((x) => x.id === idB);
     assert.equal(sa.cooling, true);
     assert.equal(sa.quota.primaryUsedPercent, 100);
+    assert.ok(Math.abs(sa.quota.primaryResetAt - Date.now() - 3600_000) < 10_000);
+    assert.equal(sa.cooldownUntil, sa.quota.primaryResetAt);
     assert.equal(sb.cooling, false);
     const pin = st.pins.find((p) => p.session === "ses_failover");
     assert.equal(pin.account, idB);
   } finally {
     await proxy.stop();
     fs.rmSync(dir, { recursive: true, force: true });
+    mock.server.close();
+  }
+});
+
+await test("it: streamed quota updates preserve other windows and ignore unrelated meters", async () => {
+  const mock = await startMock();
+  const model = "gpt-6.3-astra";
+  const { blocks } = makeSuccessEvents({ model });
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  mock.state.handler = (_body, _headers, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream", "x-codex-secondary-used-percent": "18" });
+    res.write(sseBlock("codex.rate_limits", { rate_limits: { primary: { used_percent: 99, reset_at: reset, window_minutes: 300 } } }));
+    res.write(sseBlock("codex.rate_limits", { metered_limit_name: "codex_code_review", rate_limits: { primary: { used_percent: 2 } } }));
+    res.write(sseBlock("codex.rate_limits", { rate_limits: { secondary: { used_percent: "bad" } } }));
+    res.end(blocks.join(""));
+  };
+  const proxy = await startProxy(mock.port);
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "events@example.com", accountId: "acct-events" }));
+    const r = await fetch(`${proxy.base}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model, input: "hi", stream: true }),
+    });
+    const text = await r.text();
+    assert.ok(!text.includes("codex.rate_limits"));
+    assert.equal(readSse(text).at(-1).json.type, "response.completed");
+    const [account] = (await (await fetch(`${proxy.base}/status`)).json()).accounts;
+    assert.equal(account.quota.primaryUsedPercent, 99);
+    assert.equal(account.quota.secondaryUsedPercent, 18);
+    assert.equal(account.cooldownUntil, reset * 1000);
+    assert.equal(account.cooling, true);
+    assert.equal(account.active, false);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
+await test("it: weekly in-stream failure honors a multi-day reset without exhausting 5h", async () => {
+  const mock = await startMock();
+  const duration = 3 * 86400;
+  mock.state.handler = (_body, _headers, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream", "x-codex-primary-used-percent": "31", "x-codex-primary-reset-after-seconds": "600" });
+    res.end(sseBlock("response.failed", { response: { error: {
+      type: "usage_limit_reached", message: "Weekly limit", resets_in_seconds: duration,
+    } } }));
+  };
+  const proxy = await startProxy(mock.port);
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "weekly@example.com", accountId: "acct-weekly" }));
+    const r = await fetch(`${proxy.base}/v1/responses`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-6.3-astra", input: "hi", stream: false }),
+    });
+    assert.equal(r.status, 429);
+    const [account] = (await (await fetch(`${proxy.base}/status`)).json()).accounts;
+    assert.equal(account.quota.primaryUsedPercent, 31);
+    assert.equal(account.quota.secondaryUsedPercent, 100);
+    assert.equal(account.cooldownUntil, account.quota.secondaryResetAt);
+    assert.ok(Math.abs(account.cooldownUntil - Date.now() - duration * 1000) < 10_000);
+    assert.equal(mock.state.requests.length, 1);
+  } finally {
+    await proxy.stop();
     mock.server.close();
   }
 });
@@ -1430,6 +1504,7 @@ await test("it: usage limit auto-switches active account + switch API", async ()
     assert.equal(st.accounts.find((x) => x.id === idA).active, false);
     assert.equal(st.accounts.find((x) => x.id === idA).cooling, true, "A cooled");
     assert.equal(st.accounts.find((x) => x.id === idA).quota.primaryUsedPercent, 100, "A marked 100% reached");
+    assert.ok(Math.abs(st.accounts.find((x) => x.id === idA).quota.primaryResetAt - Date.now() - 300_000) < 10_000);
     assert.equal(st.pins.find((p) => p.session === "ses_auto_switch").account, idB);
   } finally {
     await proxy.stop();

@@ -240,15 +240,18 @@ Every identity in the pool is used as follows:
   `session_id` headers are derived from the OpenCode session, so a session keeps hitting the same
   prompt cache (observed ~99% cached input on follow-up turns).
 - **Quota + failover.** `x-codex-primary/secondary-used-percent`, window minutes, reset times and
-  plan type are captured from upstream response headers (and refreshed from `wham/usage` every ~60s
-  by a 30s background check). A 429 or usage-limit error (including an HTTP 400 with "ChatGPT usage
+  plan type are captured from upstream response headers and `codex.rate_limits` stream events.
+  A 30s background check refreshes `wham/usage` about once a minute. A 429 or usage-limit error
+  (including an HTTP 400 with "ChatGPT usage
   limit reached…") puts that identity on cooldown until its reset and the request fails over to
   another usable identity; the pin moves too. When none is usable, the real 429 error is returned.
 - **Auto-switch at the quota limit.** ChatGPT can report 99% at the limit. When either the 5-hour
   or weekly window reaches 99%, or the active account returns a usage-limit error, codex-proxy switches to
   the next visible identity (acc1 → acc2 → …) that still has quota left, repins live sessions, and
   activates the matching OpenCode credential. A usage-limit error also marks that account's current
-  window 100% (even if `wham/usage` still says 99%). The dashboard shows **cooling** with a countdown
+  window 100% (even if `wham/usage` still says 99%). The proxy saves the reset time with the
+  percentage, including weekly resets up to seven days away. If neither the error nor the cached
+  window supplies a reset, it uses a five-minute cooldown. The dashboard shows **cooling** with a countdown
   when the reset time is known. Routing and manual activation skip cooling accounts until all reached
   windows reset. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
   `{"switch":"<account-id>"}` (specific account); `POST /accounts {"exhaust":"<account-id>"}` marks

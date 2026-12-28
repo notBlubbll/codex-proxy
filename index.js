@@ -1291,6 +1291,31 @@ async function getFreshToken(acc, { force = false } = {}) {
   }
 }
 
+function epochMs(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? (n > 10_000_000_000 ? n : n * 1000) : 0;
+}
+
+// Headers, quota polls and stream events can arrive in any order. Merge only
+// the reported window and never lower a confirmed limit in that same window.
+function mergeQuotaWindow(acc, slot, pct, minutes, resetAt, now) {
+  const q = acc.quota || (acc.quota = {});
+  const window = Math.abs(minutes - 10080) < 60 ? "secondary" : Math.abs(minutes - 300) < 5 ? "primary" : slot;
+  const used = `${window}UsedPercent`;
+  const reset = `${window}ResetAt`;
+  const saved = acc.email && quotaByEmail[acc.email.toLowerCase()];
+  if (minutes > 0) q[`${window}WindowMinutes`] = minutes;
+  if (pct != null) {
+    const sameWindow = (prev) => prev?.[used] >= 100 && prev[reset] > now &&
+      (!resetAt || Math.abs(prev[reset] - resetAt) <= 2000);
+    const reached = sameWindow(q) ? q : sameWindow(saved) ? saved : null;
+    q[used] = reached ? 100 : pct;
+    if (reached && !resetAt) resetAt = reached[reset];
+    if (!resetAt && !(q[reset] > now)) delete q[reset];
+  }
+  if (resetAt) q[reset] = resetAt;
+}
+
 function captureQuota(acc, headers) {
   if (!headers) return;
   const num = (name) => {
@@ -1299,33 +1324,51 @@ function captureQuota(acc, headers) {
     const n = Number(Array.isArray(v) ? v[0] : v);
     return Number.isFinite(n) ? n : undefined;
   };
-  const q = acc.quota || (acc.quota = {});
-  const pUsed = num("x-codex-primary-used-percent");
-  const sUsed = num("x-codex-secondary-used-percent");
-  const pReset = num("x-codex-primary-reset-at");
-  const sReset = num("x-codex-secondary-reset-at");
-  const pResetAfter = num("x-codex-primary-reset-after-seconds");
-  const sResetAfter = num("x-codex-secondary-reset-after-seconds");
-  const pWindow = num("x-codex-primary-window-minutes");
-  const sWindow = num("x-codex-secondary-window-minutes");
   const now = Date.now();
-  if (pUsed !== undefined) q.primaryUsedPercent = pUsed;
-  if (sUsed !== undefined) q.secondaryUsedPercent = sUsed;
-  if (pWindow !== undefined) q.primaryWindowMinutes = pWindow;
-  if (sWindow !== undefined) q.secondaryWindowMinutes = sWindow;
-  if (pReset !== undefined) q.primaryResetAt = pReset > 10_000_000_000 ? pReset : pReset * 1000;
-  else if (pResetAfter !== undefined) q.primaryResetAt = now + pResetAfter * 1000;
-  if (sReset !== undefined) q.secondaryResetAt = sReset > 10_000_000_000 ? sReset : sReset * 1000;
-  else if (sResetAfter !== undefined) q.secondaryResetAt = now + sResetAfter * 1000;
-  const plan = headers["x-codex-plan-type"] ?? headers["x-codex-plan-type".toLowerCase()];
+  let changed = false;
+  for (const slot of ["primary", "secondary"]) {
+    const prefix = `x-codex-${slot}-`;
+    const pct = num(prefix + "used-percent");
+    const minutes = num(prefix + "window-minutes");
+    const after = num(prefix + "reset-after-seconds");
+    const resetAt = epochMs(num(prefix + "reset-at")) || (after > 0 ? now + after * 1000 : 0);
+    if (pct == null && !minutes && !resetAt) continue;
+    mergeQuotaWindow(acc, slot, pct, minutes, resetAt, now);
+    changed = true;
+  }
+  if (!changed && !headers["x-codex-plan-type"] && !headers["x-codex-active-limit"] && headers["x-codex-credits-balance"] == null) return;
+  const q = acc.quota || (acc.quota = {});
+  const plan = headers["x-codex-plan-type"];
   if (plan) q.planType = String(Array.isArray(plan) ? plan[0] : plan);
   const activeLimit = headers["x-codex-active-limit"];
   if (activeLimit) q.activeLimit = String(Array.isArray(activeLimit) ? activeLimit[0] : activeLimit);
   const credits = num("x-codex-credits-balance");
   if (credits !== undefined) q.creditsBalance = credits;
   q.updatedAt = now;
-  if (acc.email && (pUsed !== undefined || sUsed !== undefined)) {
+  if (acc.email && changed) {
     quotaByEmail[acc.email.toLowerCase()] = { ...q };
+    scheduleStateSave();
+  }
+}
+
+function captureQuotaWindows(acc, limits, plan) {
+  if (!limits) return;
+  const now = Date.now();
+  let changed = false;
+  for (const slot of ["primary", "secondary"]) {
+    const w = limits[slot] || limits[`${slot}_window`];
+    if (w?.used_percent == null || !Number.isFinite(Number(w.used_percent)) || w.used_percent < 0) continue;
+    const minutes = Math.round(w.window_minutes ?? w.limit_window_seconds / 60);
+    const resetAt = epochMs(w.reset_at) || (w.reset_after_seconds > 0 ? now + w.reset_after_seconds * 1000 : 0);
+    mergeQuotaWindow(acc, slot, Number(w.used_percent), minutes, resetAt, now);
+    changed = true;
+  }
+  if (typeof plan === "string" && plan) acc.planType ||= plan;
+  if (!changed) return;
+  if (typeof plan === "string" && plan) acc.quota.planType = plan;
+  acc.quota.updatedAt = now;
+  if (acc.email) {
+    quotaByEmail[acc.email.toLowerCase()] = { ...acc.quota };
     scheduleStateSave();
   }
 }
@@ -1333,7 +1376,7 @@ function captureQuota(acc, headers) {
 function applySavedQuota(acc) {
   if (!acc || acc.quota || !acc.email) return;
   const saved = quotaByEmail[String(acc.email).toLowerCase()];
-  if (saved) acc.quota = { ...saved };
+  if (saved) acc.quota = { ...saved, updatedAt: Number(saved.updatedAt) || Date.now() };
 }
 
 // Codex login accounts can read plan usage directly from ChatGPT's wham/usage
@@ -1380,53 +1423,7 @@ async function refreshWhamQuota(acc) {
       return;
     }
     const j = await res.json().catch(() => null);
-    const rl = j && j.rate_limit;
-    if (!rl) return;
-    const parseWin = (w) => {
-      if (!w || typeof w !== "object") return null;
-      const pct = Number(w.used_percent);
-      const winSec = Number(w.limit_window_seconds);
-      const resetAt = Number(w.reset_at) > 0
-        ? Number(w.reset_at) * 1000
-        : (Number(w.reset_after_seconds) > 0 ? Date.now() + Number(w.reset_after_seconds) * 1000 : 0);
-      return { pct: Number.isFinite(pct) ? pct : null, winMin: Number.isFinite(winSec) && winSec > 0 ? winSec / 60 : null, resetAt };
-    };
-    const p = parseWin(rl.primary_window);
-    const s = parseWin(rl.secondary_window);
-    const q = acc.quota || (acc.quota = {});
-    let changed = false;
-    const setWindow = (pctField, resetField, winField, pctValue, resetAt, winMin) => {
-      // Once a window has been marked 100% (e.g. after a usage-limit error),
-      // don't let wham's 99% reading lower it again before that window resets.
-      // Check the shared per-email snapshot too: the legacy Codex credential and
-      // the visible token-sharing account are separate objects.
-      const saved = acc.email ? quotaByEmail[String(acc.email).toLowerCase()] : null;
-      const prevPct = Math.max(Number(q[pctField]) || 0, Number(saved?.[pctField]) || 0);
-      const prevReset = Number(q[resetField]) || Number(saved?.[resetField]) || 0;
-      const keepReached = prevPct >= 100 && prevReset && resetAt === prevReset && resetAt > Date.now() && Number(pctValue) < 100;
-      q[pctField] = keepReached ? 100 : pctValue;
-      q[resetField] = resetAt;
-      if (winMin) q[winField] = Math.round(winMin);
-      changed = true;
-    };
-    for (const w of [p, s]) {
-      if (!w || w.pct == null) continue;
-      if (w.winMin && Math.abs(w.winMin - 300) < 5) {
-        setWindow("primaryUsedPercent", "primaryResetAt", "primaryWindowMinutes", w.pct, w.resetAt, w.winMin);
-      } else if (w.winMin && Math.abs(w.winMin - 10080) < 60) {
-        setWindow("secondaryUsedPercent", "secondaryResetAt", "secondaryWindowMinutes", w.pct, w.resetAt, w.winMin);
-      } else if (w === p) {
-        setWindow("primaryUsedPercent", "primaryResetAt", "primaryWindowMinutes", w.pct, w.resetAt, w.winMin);
-      } else {
-        setWindow("secondaryUsedPercent", "secondaryResetAt", "secondaryWindowMinutes", w.pct, w.resetAt, w.winMin);
-      }
-    }
-    if (typeof j.plan_type === "string" && j.plan_type) { q.planType = j.plan_type; if (!acc.planType) acc.planType = j.plan_type; }
-    if (changed) {
-      q.updatedAt = Date.now();
-      quotaByEmail[String(acc.email).toLowerCase()] = { ...q };
-      scheduleStateSave();
-    }
+    captureQuotaWindows(acc, j?.rate_limit, j?.plan_type);
   } catch (e) {
     log(`wham usage fetch failed for ${acc.label}: ${e?.message || e}`);
   }
@@ -1609,11 +1606,16 @@ function quotaWindowExhausted(pct, resetAt, now = Date.now()) {
 function quotaReachedResetAt(acc, now = Date.now()) {
   const q = acc?.quota;
   if (!q) return null;
-  const primary = quotaWindowExhausted(q.primaryUsedPercent, q.primaryResetAt, now);
-  const weekly = quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now);
+  // A partial reading or an older saved limit may have no reset. Anchor the
+  // fallback to its observation time so dashboard polls cannot extend it.
+  const fallback = q.updatedAt ? Number(q.updatedAt) + 5 * 60_000 : 0;
+  const primaryReset = Number(q.primaryResetAt) || fallback;
+  const weeklyReset = Number(q.secondaryResetAt) || fallback;
+  const primary = quotaWindowExhausted(q.primaryUsedPercent, primaryReset, now);
+  const weekly = quotaWindowExhausted(q.secondaryUsedPercent, weeklyReset, now);
   if (!primary && !weekly) return null;
   // Both windows must have capacity before the account can be used again.
-  return Math.max(primary ? Number(q.primaryResetAt) || 0 : 0, weekly ? Number(q.secondaryResetAt) || 0 : 0);
+  return Math.max(primary ? primaryReset : 0, weekly ? weeklyReset : 0);
 }
 
 function quotaExhausted(acc, now = Date.now()) {
@@ -1623,19 +1625,23 @@ function quotaExhausted(acc, now = Date.now()) {
 // A usage-limit error means the account really is out for the current window,
 // even if wham/usage still reports 99% (subscription sharing often fires at 99%).
 // Mark that window 100% and keep the account out of rotation until it resets.
-function markQuotaReached(acc, reason = "usage_limit_reached", now = Date.now()) {
+function markQuotaReached(acc, reason = "usage_limit_reached", result = {}) {
   if (!acc) return;
+  const now = Date.now();
   const q = acc.quota || (acc.quota = {});
-  const primaryReset = Number(q.primaryResetAt) || 0;
-  const secondaryReset = Number(q.secondaryResetAt) || 0;
-  const wantsWeekly = /weekly|week/.test(String(reason || "").toLowerCase());
-  if (wantsWeekly && secondaryReset > now) q.secondaryUsedPercent = Math.max(Number(q.secondaryUsedPercent) || 0, 100);
-  else if (primaryReset > now) q.primaryUsedPercent = Math.max(Number(q.primaryUsedPercent) || 0, 100);
-  else if (secondaryReset > now) q.secondaryUsedPercent = Math.max(Number(q.secondaryUsedPercent) || 0, 100);
-  else q.primaryUsedPercent = Math.max(Number(q.primaryUsedPercent) || 0, 100);
+  const hint = result.cooldownUntil > now ? result.cooldownUntil : 0;
+  const weekly = /week/i.test(`${reason} ${result.message || ""}`) ||
+    quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now) ||
+    (hint && Math.abs(hint - q.secondaryResetAt) < 2000) || hint > now + 5 * 3600_000 + 60_000;
+  const slot = weekly ? "secondary" : "primary";
+  const cachedReset = Number(q[`${slot}ResetAt`]) || 0;
+  const resetAt = Math.max(hint, cachedReset > now ? cachedReset : 0) || now + 5 * 60_000;
+  q[`${slot}UsedPercent`] = 100;
+  // Persist the reset with the percentage so a reload cannot lock out an
+  // account indefinitely when no quota snapshot was available before the 429.
+  q[`${slot}ResetAt`] = resetAt;
   q.updatedAt = now;
   if (acc.email) quotaByEmail[String(acc.email).toLowerCase()] = { ...q };
-  const resetAt = [primaryReset, secondaryReset].filter((t) => t > now).sort((a, b) => a - b)[0] || (now + 5 * 60 * 1000);
   acc.cooldownUntil = Math.max(Number(acc.cooldownUntil) || 0, resetAt);
   acc.cooldownReason = reason;
   scheduleStateSave();
@@ -2883,31 +2889,30 @@ const OUTPUT_TRIGGER_TYPES = new Set([
 ]);
 
 function extractInBandError(j) {
-  let code = null, message = null, resetsAt = null;
+  let code = null, message = null;
   if (j.type === "error") {
-    code = j.code || j.error?.code || null;
+    code = j.code || j.error?.code || j.error?.type || null;
     message = j.message || j.error?.message || j.error || "upstream error";
-    resetsAt = j.resets_at ?? j.error?.resets_at ?? null;
   } else if (j.type === "response.failed") {
     const err = j.response?.error || {};
-    code = err.code || null;
+    code = err.code || err.type || null;
     message = err.message || j.response?.incomplete_details?.reason || "response failed";
-    resetsAt = err.resets_at ?? null;
   }
   const text = `${code || ""} ${message || ""}`.toLowerCase();
   const terminalRe = /(context.?length|context_window|invalid.?request|model.?not.?found|not supported|invalid.?argument|unsupported|content.?policy|safety|bad.?request|insufficient_quota|unauthorized|authentication|invalid.?api.?key|previous_response)/;
   const retryRe = /(rate.?limit|usage.?limit|too many requests|quota|overloaded|server.?error|internal|temporar|try again|unavailable|timeout|capacity|stream|connection|closed|eof)/;
   let retryable = retryRe.test(text) && !terminalRe.test(text);
   if (code && /^(usage_limit_reached|rate_limit_exceeded|rate_limit|server_error|overloaded_error|slow_down)$/i.test(code)) retryable = true;
-  const rateLimited = /(rate.?limit|usage.?limit|too many requests|try again)/.test(text) || (code && /rate.?limit|usage.?limit/i.test(code)) || false;
-  return { code, message, retryable, rateLimited, resetsAt };
+  const rateLimited = /rate.?limit|usage.?limit|too many requests/.test(text);
+  if (rateLimited) retryable = true;
+  return { code, message, retryable, rateLimited };
 }
 
 function isUsageLimitResult(result) {
   if (!result) return false;
   if (result.rateLimited) return true;
   const text = `${result.code || ""} ${result.message || ""} ${result.bodyText || ""}`.toLowerCase();
-  return /usage.?limit|rate.?limit|too many requests|limit reached/.test(text);
+  return /usage.?limit|rate.?limit|too many requests/.test(text);
 }
 
 // True for actual plan-usage exhaustion errors (not transient rate limits).
@@ -2918,25 +2923,16 @@ function isQuotaLimitError(result) {
 }
 
 function rateLimitCooldown(err, j, headers) {
-  // cooldown: resets_at / resets_in_seconds in body, or Retry-After header, else 5 minutes
-  let cooldownUntil = 0;
-  const resetsAt = (isPlainObject(err) && (err.resets_at ?? err.resetsAt)) ?? j?.resets_at ?? j?.resetsAt ?? null;
-  const resetsIn = (isPlainObject(err) && (err.resets_in_seconds ?? err.resetsInSeconds)) ?? j?.resets_in_seconds ?? null;
-  if (Number.isFinite(Number(resetsAt)) && Number(resetsAt) > 0) {
-    const v = Number(resetsAt);
-    cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
-  } else if (Number.isFinite(Number(resetsIn)) && Number(resetsIn) > 0) {
-    cooldownUntil = Date.now() + Number(resetsIn) * 1000;
-  }
-  const ra = headers?.["retry-after"];
-  if (!cooldownUntil && ra != null) {
-    const v = Array.isArray(ra) ? ra[0] : ra;
-    if (Number.isFinite(Number(v))) cooldownUntil = Date.now() + Number(v) * 1000;
-    else { const t = Date.parse(v); if (Number.isFinite(t)) cooldownUntil = t; }
-  }
-  if (!cooldownUntil || cooldownUntil < Date.now() + 1000) cooldownUntil = Date.now() + 5 * 60 * 1000;
-  // cap far-future resets to 24h
-  return Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
+  const now = Date.now();
+  const absolute = epochMs(err?.resets_at ?? err?.resetsAt ?? j?.resets_at ?? j?.resetsAt);
+  const seconds = Number(err?.resets_in_seconds ?? err?.resetsInSeconds ?? j?.resets_in_seconds ?? j?.resetsInSeconds);
+  const retry = headers?.["retry-after"];
+  const value = Array.isArray(retry) ? retry[0] : retry;
+  const retryAt = Number.isFinite(Number(value)) ? now + Number(value) * 1000 : Date.parse(value);
+  // A weekly window may legitimately be more than 24 hours away. Ignore
+  // stale timestamps and let the caller handle a missing reset separately.
+  const until = [absolute, now + seconds * 1000, retryAt].find((t) => Number.isFinite(t) && t > now);
+  return until ? Math.min(until, now + 7 * 86400_000) : 0;
 }
 
 function classifyHttpFailure(status, text, headers) {
@@ -2946,9 +2942,10 @@ function classifyHttpFailure(status, text, headers) {
   let message = (isPlainObject(err) && err.message) || (typeof j?.detail === "string" ? j.detail : null) || (isPlainObject(j?.error) && j.error.message) || (j ? JSON.stringify(j).slice(0, 800) : text.slice(0, 800)) || `upstream HTTP ${status}`;
   if (status === 401) return { ok: false, status, unauthorized: true, retryable: true, code: code || "unauthorized", message, bodyText: text, type: "authentication_error" };
   const limitText = `${code || ""} ${message || ""}`;
-  const isLimitError = /(usage.?limit|rate.?limit|too many requests|limit reached)/i.test(limitText);
+  const isLimitError = /(usage.?limit|rate.?limit|too many requests)/i.test(limitText);
   if (status === 429 || isLimitError) {
-    return { ok: false, status, rateLimited: true, retryable: true, code: code || (status === 429 ? "rate_limit_exceeded" : "usage_limit_reached"), message, bodyText: text, cooldownUntil: rateLimitCooldown(err, j, headers), type: "rate_limit_error" };
+    const cooldownUntil = rateLimitCooldown(err, j, headers) || (/usage.?limit/i.test(limitText) ? 0 : Date.now() + 5 * 60_000);
+    return { ok: false, status, rateLimited: true, retryable: true, code: code || "rate_limit_exceeded", message, bodyText: text, cooldownUntil, type: "rate_limit_error" };
   }
   if (status >= 500) return { ok: false, status, retryable: true, code: code || `http_${status}`, message, bodyText: text, type: "server_error" };
   return { ok: false, status, terminal: true, retryable: false, code: code || `http_${status}`, message, bodyText: text, type: "invalid_request_error" };
@@ -3100,7 +3097,7 @@ function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStre
           upRes.on("end", () => {
             const text = Buffer.concat(chunks).toString("utf8");
             const j = safeParseJson(text);
-            if (j && j.object === "response" && Array.isArray(j.output)) {
+            if (j && j.object === "response" && Array.isArray(j.output) && !j.error && j.status !== "failed") {
               // Complete response object
               const usageN = normalizeUsage(j.usage);
               if (wantsStream) {
@@ -3113,6 +3110,10 @@ function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStre
               const errObj = j?.error || j || {};
               const code = errObj.code || errObj.type || "invalid_response_body";
               const message = errObj.message || text.slice(0, 500) || "upstream returned JSON instead of SSE";
+              if (isUsageLimitResult({ code, message })) {
+                finish({ ...classifyHttpFailure(429, text, upRes.headers), accountId: acc.id });
+                return;
+              }
               const retryable = /rate.?limit|usage.?limit|overload|temporar|try again|server.?error/i.test(`${code} ${message}`);
               if (retryable) finish({ ok: false, retryable: true, status: 502, code, message, type: "upstream_error", accountId: acc.id });
               else finish({ ok: false, terminal: true, retryable: false, status: 502, code, message, type: "upstream_error", accountId: acc.id });
@@ -3125,6 +3126,7 @@ function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStre
         decoder = new TextDecoder();
         const parser = createSseParser({
           onEvent(ev) {
+            if (settled) return;
             lastEvent = ev;
             const j = ev.json;
             if (!j || typeof j !== "object" || typeof j.type !== "string") {
@@ -3133,15 +3135,14 @@ function runUpstreamAttempt({ res, acc, token, body, sessionID, model, wantsStre
               return;
             }
             if (Number.isFinite(j.sequence_number)) lastSequence = Math.max(lastSequence, j.sequence_number);
+            if (j.type === "codex.rate_limits") {
+              // Dedicated meters (e.g. code review) do not consume plan quota.
+              if (!j.metered_limit_name || j.metered_limit_name === "codex") captureQuotaWindows(acc, j.rate_limits, j.plan_type);
+              return;
+            }
             if (j.type === "error" || j.type === "response.failed") {
               const info = extractInBandError(j);
-              // Capture quota resets from error body if present.
-              let cooldownUntil = 0;
-              if (info.resetsAt != null && Number.isFinite(Number(info.resetsAt))) {
-                const v = Number(info.resetsAt);
-                cooldownUntil = v > 10_000_000_000 ? v : v * 1000;
-                cooldownUntil = Math.min(cooldownUntil, Date.now() + 24 * 3600 * 1000);
-              }
+              const cooldownUntil = info.rateLimited ? rateLimitCooldown(j.response?.error || j.error, j, upRes.headers) : 0;
               if (!committed) {
                 if (info.retryable) {
                   finish({ ok: false, retryable: true, rateLimited: info.rateLimited, status: info.rateLimited ? 429 : 502, code: info.code || "upstream_error", message: info.message || "upstream error", type: info.rateLimited ? "rate_limit_error" : "upstream_error", cooldownUntil, accountId: acc.id });
@@ -3415,8 +3416,11 @@ async function handleResponses(req, res, rawBody, kind) {
           ms: result.ms, ttftMs: result.ttftMs, attempts: attempt, stream: wantsStream, kind: isChat ? "chat" : "responses",
         });
         acc.lastUsedAt = Date.now();
-        acc.cooldownUntil = 0;
-        acc.cooldownReason = null;
+        // A concurrent request may have put this account on cooldown.
+        if (!(acc.cooldownUntil > Date.now())) {
+          acc.cooldownUntil = 0;
+          acc.cooldownReason = null;
+        }
         touchSession(sessionID, acc.id, model);
         runtime.updated = Date.now();
         // Quota headers on a successful response may have just hit 100%.
@@ -3442,7 +3446,7 @@ async function handleResponses(req, res, rawBody, kind) {
       if (result.rateLimited || isUsageLimitResult(result)) {
         // Usage-limit / 429: cool the account (when a reset time is known) and, if
         // it was the active account, switch active to the next account with quota.
-        if (isQuotaLimitError(result)) markQuotaReached(acc, result.code || result.message || "usage_limit_reached");
+        if (isQuotaLimitError(result)) markQuotaReached(acc, result.code || "usage_limit_reached", result);
         if (result.cooldownUntil) {
           acc.cooldownUntil = Math.max(acc.cooldownUntil || 0, result.cooldownUntil);
           acc.cooldownReason = result.code || "usage_limit_reached";
@@ -3454,16 +3458,15 @@ async function handleResponses(req, res, rawBody, kind) {
           const sw = await rotateActiveAccount("usage_limit", { sessionID });
           if (sw.ok) {
             log(`req ${reqId}: auto-switched active account to ${sw.label} (${sw.active})`);
-            // Keep the exhausted account out of rotation until its window resets.
-            if (!acc.cooldownUntil) {
-              const resetAt = Number(acc.quota?.primaryResetAt) || Number(acc.quota?.secondaryResetAt) || 0;
-              acc.cooldownUntil = resetAt > Date.now() ? resetAt : Date.now() + 5 * 60 * 1000;
-              acc.cooldownReason = result.code || "usage_limit_reached";
-              log(`req ${reqId}: ${acc.label} cooled until ${new Date(acc.cooldownUntil).toISOString()} (${acc.cooldownReason})`);
+            // A transient throttle without a reset must not inherit the plan's
+            // entire 5-hour or weekly window.
+            if (!(acc.cooldownUntil > Date.now())) {
+              acc.cooldownUntil = Date.now() + 5 * 60_000;
+              acc.cooldownReason = result.code || "rate_limit_exceeded";
             }
           }
         }
-        if (clientFinished && result.delivered) break;
+        if (result.delivered || result.committed) { clientFinished = true; break; }
         continue;
       }
       if (clientFinished && result.delivered) { tried.add(acc.id); break; }
