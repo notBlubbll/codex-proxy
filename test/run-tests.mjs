@@ -1391,6 +1391,14 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("Codex login"), "Codex login button for unconfirmed account");
     assert.ok(renderedU.includes("local 12k 5h") && renderedU.includes("50k 7d"), "local usage shown for unconfirmed account");
     assert.ok(renderedU.includes("carol@example.com"), "hover help shows the full email");
+    // ChatGPT Business is reported as plan_type "team" by OpenAI; display it as
+    // "business", and tag OpenCode OAuth accounts as "oauth".
+    assert.equal(v.accounts[0].plan, "business");
+    assert.equal(uv.accounts[0].plan, "business");
+    assert.ok(renderedU.includes("business · oauth · unconfirmed"), "unconfirmed OpenCode account shows business · oauth");
+    const confirmedOAuthStatus = { accounts: [{ id: "oc-2", label: "da…@example.com", email: "dave@example.com", fullLabel: "dave@example.com", plan: "team", source: "opencode oauth", sourceKind: "opencode-oauth", primary: false, cached: false, active: true, opencode: true, confirmed: true, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 10, secondaryUsedPercent: 20 }, localUsage: { tokens5h: 0, requests5h: 0, tokens7d: 0, requests7d: 0 } }], recentErrors: [] };
+    const renderedOC = JSON.stringify(panel.render(envFor({ statusReport: confirmedOAuthStatus }, true), view, { width: 440, active: true }));
+    assert.ok(renderedOC.includes("business · oauth · idle"), "confirmed OpenCode account shows business · oauth · idle");
     // email is hidden in the row title (acc1/acc2 shown); it only appears in hover help
     assert.ok(rendered.includes('"text","args":["acc1"') || rendered.includes('"acc1"'), "neutral acc label");
     assert.equal(v.accounts[0].active, true);

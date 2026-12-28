@@ -247,11 +247,12 @@ function buildAccounts(env, view, pal, v, innerW) {
       const busy = a.liveSessions > 0 && !bad;
       const w5 = a.windows.find((w) => w.id === "fiveHour");
       const wk = a.windows.find((w) => w.id === "week");
-      const tag = a.confirmed === false ? "unconfirmed" : a.primary ? "live" : a.opencode ? "opencode" : a.cached ? "cached" : (a.source || "file");
+      const tag = a.primary ? "live" : a.opencode ? "oauth" : a.cached ? "cached" : (a.source || "file");
+      const unconfirmed = a.confirmed === false ? "unconfirmed" : null;
       const localNote = a.confirmed === false
         ? `local ${fmt.fmtTokens(w5 ? w5.tokens : 0)} 5h · ${fmt.fmtTokens(wk ? wk.tokens : 0)} 7d`
         : null;
-      const sub = [a.plan ? a.plan : null, tag, localNote, accountStatus(a)].filter(Boolean).join(" · ");
+      const sub = [a.plan ? a.plan : null, tag, unconfirmed, localNote, accountStatus(a)].filter(Boolean).join(" · ");
       // Emails are hidden by default; show acc1/acc2/… and reveal the account
       // email (plus details) in the row's hover tooltip.
       const displayLabel = `acc${a.ordinal}`;

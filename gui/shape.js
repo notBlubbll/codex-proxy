@@ -76,13 +76,17 @@ function accountRows(status, now) {
     } else {
       windows.push(localWindow("week", "Weekly", local.tokens7d));
     }
+    // OpenAI's API still reports ChatGPT Business workspaces as plan_type
+    // "team" (the old name); show it as "business" in the dashboard.
+    const rawPlan = String((a && a.plan) || q.planType || "");
+    const plan = rawPlan === "team" ? "business" : rawPlan;
     return {
       id: String((a && a.id) || ""),
       ordinal: index + 1,
       label: String((a && a.label) || (a && a.id) || "account"),
       email: String((a && a.email) || ""),
       fullLabel: String((a && a.fullLabel) || (a && a.email) || (a && a.label) || (a && a.id) || "account"),
-      plan: (a && a.plan) || q.planType || "",
+      plan,
       source: String((a && a.source) || ""),
       kind: (a && a.sourceKind) || ((a && a.primary) ? "codex-login" : (a && a.cached) ? "cached-identity" : "file"),
       primary: !!(a && a.primary),
