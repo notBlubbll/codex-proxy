@@ -256,6 +256,14 @@ Every identity in the pool is used as follows:
   windows reset. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
   `{"switch":"<account-id>"}` (specific account); `POST /accounts {"exhaust":"<account-id>"}` marks
   one as reached.
+- **Native OpenAI sessions in OpenCode V2.** These requests bypass the local proxy.
+  The plugin tracks the OpenAI OAuth connection at dispatch and uses OpenCode's step
+  events and retry hook to catch `provider.chatgpt-limit`, including errors inside
+  HTTP 200 streams. It cools the failed account and checks whether another session
+  already switched. Before any output, it requests one immediate retry on the first
+  failure if OpenCode confirms a different eligible connection. After output starts,
+  the switch applies to the next request. If no eligible connection is available,
+  OpenCode shows the original error.
 
 ## Usage dashboard (OpenCode Desktop)
 

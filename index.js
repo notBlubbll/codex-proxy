@@ -762,7 +762,7 @@ async function refreshTokenSharing(acc) {
   const j = safeParseJson(text);
   if (!isPlainObject(j) || !j.access_token) throw new RefreshError("ChatGPT token-sharing refresh response missing access_token", { fatal: false });
   acc.accessToken = j.access_token;
-  if (j.refresh_token) acc.refreshToken = j.refresh_token;
+  if (typeof j.refresh_token === "string" && j.refresh_token.trim()) acc.refreshToken = j.refresh_token;
   const expiresIn = Number(j.expires_in);
   acc.expiresAt = Number.isFinite(expiresIn) && expiresIn > 0 ? Date.now() + expiresIn * 1000 : (decodeJwtClaims(j.access_token)?.exp ? decodeJwtClaims(j.access_token).exp * 1000 : Date.now() + 3600_000);
   acc.needsLogin = false;
@@ -875,12 +875,32 @@ async function addAccount() {
   }
 }
 
-// "Logout": remove one identity. OpenCode OAuth credentials are revoked and
-// deleted through OpenCode's own API; file identities are removed from disk
-// (the live Codex login is cleared with `codex logout` when the CLI is found).
-// "Set active account": make this identity the preferred one for new sessions,
-// repin live sessions to it, and (for OpenCode OAuth identities) activate the
-// matching OpenCode credential through ctx.credential.activate.
+// Verify OpenCode's selection before changing the dashboard or session pins.
+async function activateCredential(target, ctx = globalThis.__codexProxyPluginCtx) {
+  if (!target.opencodeCredentialId) return true;
+  try {
+    await ctx.credential.activate({ credentialID: target.opencodeCredentialId });
+    if (ctx.integration?.connection?.active && (await activeOpenAIId(ctx)) !== target.id) {
+      throw new Error("OpenCode did not confirm the new active credential");
+    }
+    return true;
+  } catch (e) {
+    log(`opencode credential activate failed: ${e?.message || e}`);
+    return false;
+  }
+}
+
+function commitActiveAccount(target, sessionID) {
+  const now = Date.now();
+  activeAccount.id = target.id;
+  for (const [sid, s] of sessions) {
+    if (sid === sessionID || now - s.last <= SESSION_LIVE_MS) setPin(sid, target.id);
+  }
+  if (sessionID && !sessions.has(sessionID)) setPin(sessionID, target.id);
+  stateDirty = true;
+  saveStateNow();
+}
+
 async function setActiveAccount(id) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
@@ -893,17 +913,10 @@ async function setActiveAccount(id) {
     if (target.needsLogin) return { ok: false, error: "needs_login", message: "Sign in before activating this account." };
     return { ok: false, error: "cooling", message: "Account is cooling down." };
   }
-  activeAccount.id = target.id;
-  for (const [sid, s] of sessions) {
-    if (now - s.last <= SESSION_LIVE_MS) setPin(sid, target.id);
+  if (!await activateCredential(target)) {
+    return { ok: false, error: "activation_failed", message: "Could not activate OpenCode credential" };
   }
-  stateDirty = true;
-  saveStateNow();
-  if (target.format === "opencode" && target.opencodeCredentialId && globalThis.__codexProxyPluginCtx?.credential?.activate) {
-    try {
-      await globalThis.__codexProxyPluginCtx.credential.activate({ credentialID: target.opencodeCredentialId });
-    } catch (e) { log(`opencode credential activate failed: ${e?.message || e}`); }
-  }
+  commitActiveAccount(target);
   const ordinal = visible.findIndex((a) => a.id === target.id) + 1;
   log(`active account set: ${target.label} (${target.id})`);
   return { ok: true, active: target.id, label: target.label, message: `Active account set to acc${ordinal || 1}` };
@@ -914,33 +927,25 @@ async function setActiveAccount(id) {
 // known quota reading; falls back to any usable account. Used automatically when
 // the active account hits the quota threshold or a usage-limit error, and by the
 // switch API (POST /accounts {"switch": true} / POST /switch).
-async function rotateActiveAccount(reason = "quota", { sessionID = "" } = {}) {
+async function rotateActiveAccount(reason = "quota", { sessionID = "", expectedId = "", nativeCtx = null } = {}) {
   ensureAccountsFresh();
-  await syncOpenCodeIdentities({ force: true });
+  if (!nativeCtx) await syncOpenCodeIdentities({ force: true });
   const vis = visibleAccounts();
   if (!vis.length) return { ok: false, error: "no_accounts", message: "No accounts available" };
   const now = Date.now();
-  const currentId = activeAccount.id && vis.some((a) => a.id === activeAccount.id) ? activeAccount.id : (vis[0] ? vis[0].id : null);
+  const currentId = nativeCtx ? expectedId : (visibleAccountFor(activeAccount.id) || vis[0]).id;
+  if (!nativeCtx && expectedId && expectedId !== currentId) return { ok: false, error: "already_switched" };
   const currentIdx = vis.findIndex((a) => a.id === currentId);
   const start = currentIdx >= 0 ? currentIdx + 1 : 0;
   const ordered = [...vis.slice(start), ...vis.slice(0, start)].filter((a) => a.id !== currentId);
-  const canUse = (a) => selectableAccount(a, now);
+  const canUse = (a) => selectableAccount(a, now) && (!nativeCtx || a.opencodeCredentialId);
   let next = ordered.find((a) => canUse(a) && a.quota && a.quota.primaryUsedPercent != null);
   if (!next) next = ordered.find(canUse);
   if (!next) return { ok: false, error: "no_available_account", message: "No other account with available quota" };
-  activeAccount.id = next.id;
-  for (const [sid, s] of sessions) {
-    if (sessionID && sid === sessionID) setPin(sid, next.id);
-    else if (now - s.last <= SESSION_LIVE_MS) setPin(sid, next.id);
+  if (!await activateCredential(next, nativeCtx || globalThis.__codexProxyPluginCtx)) {
+    return { ok: false, error: "activation_failed", message: "Could not activate OpenCode credential" };
   }
-  if (sessionID && !sessions.has(sessionID)) setPin(sessionID, next.id);
-  stateDirty = true;
-  saveStateNow();
-  if (next.format === "opencode" && next.opencodeCredentialId && globalThis.__codexProxyPluginCtx?.credential?.activate) {
-    try {
-      await globalThis.__codexProxyPluginCtx.credential.activate({ credentialID: next.opencodeCredentialId });
-    } catch (e) { log(`opencode credential activate failed: ${e?.message || e}`); }
-  }
+  commitActiveAccount(next, sessionID);
   const fromAcc = currentIdx >= 0 ? vis[currentIdx] : null;
   const fromOrdinal = currentIdx >= 0 ? currentIdx + 1 : 0;
   const toOrdinal = vis.findIndex((a) => a.id === next.id) + 1;
@@ -963,12 +968,174 @@ async function maybeRotateActiveFromQuota(reason = "quota") {
     const idx = vis.findIndex((a) => a.id === current.id);
     const q = current.quota || {};
     log(`active account acc${idx + 1} ${current.label} reached quota (5h ${q.primaryUsedPercent ?? "?"}% / wk ${q.secondaryUsedPercent ?? "?"}%)`);
-    return await rotateActiveAccount(reason);
+    return await rotateActiveAccount(reason, { expectedId: current.id });
   })().catch((e) => { log(`auto-switch check failed: ${e?.message || e}`); return null; })
     .finally(() => { autoSwitchState.promise = null; });
   return autoSwitchState.promise;
 }
 
+// OpenCode can surface a plan limit as an HTTP 200 stream error. Native
+// `openai` requests never pass through handleResponses. Attribute the error
+// to the step's credential, even if another session has switched since then.
+const nativeLimits = (globalThis.__codexProxyNativeLimits ||= {
+  steps: new Map(), pending: Promise.resolve(), subscribers: new Set(), controller: null,
+});
+
+async function activeOpenAIId(ctx) {
+  const value = await ctx.integration.connection.active("openai");
+  const conn = value?.data ?? value;
+  return conn?.type === "credential" && conn.method === "oauth" ? `oc-${conn.id}` : null;
+}
+
+function isNativePlanLimit(error) {
+  return error?.type === "provider.chatgpt-limit" ||
+    /subscription_sharing_usage_limit_exceeded|chatgpt usage limit reached/i.test(error?.message || "") ||
+    /^(subscription_sharing_usage_limit_exceeded|usage_limit_reached)$/.test(safeParseJson(error?.response?.body)?.error?.code);
+}
+
+function handleNativeLimit(ctx, step, error) {
+  if (step.recovery) return step.recovery;
+  step.recovery = nativeLimits.pending.then(async () => {
+    if (ocSync.promise || !accounts.has(step.account)) await syncOpenCodeIdentities({ force: true });
+    const failed = visibleAccountFor(step.account);
+    if (!failed?.opencodeCredentialId) return false;
+    const body = safeParseJson(error.response?.body);
+    const detail = body?.error || body?.response?.error;
+    markQuotaReached(failed, "provider.chatgpt-limit", {
+      message: detail?.message || error.message,
+      cooldownUntil: rateLimitCooldown(detail, body, error.response?.headers),
+    });
+    if (autoSwitchState.promise) await autoSwitchState.promise;
+    const activeId = await activeOpenAIId(ctx);
+    if (!activeId) return false;
+    const current = visibleAccountFor(activeId);
+    if (!current) return false;
+    // A concurrent step or a manual action already moved away from this account.
+    if (current.id !== failed.id) {
+      if (!selectableAccount(current)) return false;
+      if (activeAccount.id === failed.id) commitActiveAccount(current, step.sessionID);
+      return true;
+    }
+    const result = await rotateActiveAccount("native_usage_limit", {
+      nativeCtx: ctx, expectedId: failed.id, sessionID: step.sessionID,
+    });
+    if (!result.ok) log(`native OpenAI limit: ${result.error}`);
+    return result.ok;
+  }).catch((e) => {
+    log(`native OpenAI limit handling failed: ${e?.message || e}`);
+    return false;
+  });
+  nativeLimits.pending = step.recovery;
+  return step.recovery;
+}
+
+function trackNativeStep(sessionID, account) {
+  const step = { sessionID, account };
+  nativeLimits.steps.set(sessionID, step);
+  if (nativeLimits.steps.size > 2048) nativeLimits.steps.delete(nativeLimits.steps.keys().next().value);
+  return step;
+}
+
+function nativeStepEvent(ctx, event) {
+  const data = event.data;
+  if (!data?.sessionID || !data.assistantMessageID) return;
+  const steps = nativeLimits.steps;
+  let step = steps.get(data.sessionID);
+  if (event.type === "session.step.started") {
+    if (data.model?.providerID !== "openai" || !data.credentialID) {
+      steps.delete(data.sessionID);
+      return;
+    }
+    const account = `oc-${data.credentialID}`;
+    if (step?.account !== account || (step.message && step.message !== data.assistantMessageID)) {
+      step = trackNativeStep(data.sessionID, account);
+    }
+    step.message = data.assistantMessageID;
+    return;
+  }
+  if (step?.message !== data.assistantMessageID) return;
+  if (event.type === "session.step.first-token") {
+    step.outputStarted = true;
+    return;
+  }
+  if (event.type === "session.step.failed" && isNativePlanLimit(data.error)) {
+    // Terminal failures can bypass retry policy. Still switch for the next turn.
+    void handleNativeLimit(ctx, step, data.error);
+  }
+  steps.delete(data.sessionID);
+}
+
+function watchNativeSteps() {
+  const ctx = nativeLimits.subscribers.values().next().value;
+  if (!ctx || nativeLimits.controller) return;
+  const controller = new AbortController();
+  nativeLimits.controller = controller;
+  const types = ["session.step.started", "session.step.first-token", "session.step.failed", "session.step.ended"];
+  void (async () => {
+    try {
+      for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
+        nativeStepEvent(ctx, event);
+      }
+    } catch (e) {
+      if (!controller.signal.aborted) log(`native OpenAI event subscription failed: ${e?.message || e}`);
+    } finally {
+      if (nativeLimits.controller === controller) {
+        nativeLimits.controller = null;
+        if (nativeLimits.subscribers.size) setTimeout(watchNativeSteps, 1000).unref?.();
+      }
+    }
+  })();
+}
+
+async function installNativeLimitHooks(ctx) {
+  if (!ctx?.event?.subscribe || !ctx.session?.hook || !ctx.credential?.activate || !ctx.integration?.connection?.active) return;
+  const scope = { providerID: "openai" };
+  // OpenCode 2.6 can defer step.started until AFTER retry policy runs if the
+  // provider failed before emitting output. Take a snapshot before dispatch.
+  const request = await ctx.session.hook("model.request", async (event) => {
+    if (event.kind !== "primary" || event.model?.providerID !== "openai") return;
+    nativeLimits.steps.delete(event.sessionID);
+    try {
+      const account = await activeOpenAIId(ctx);
+      if (account) {
+        trackNativeStep(event.sessionID, account);
+        if (!nativeLimits.observed) {
+          nativeLimits.observed = true;
+          log("native OpenAI request tracking active");
+        }
+      }
+    } catch (e) { log(`native OpenAI account lookup failed: ${e?.message || e}`); }
+  }, scope);
+  const registration = await ctx.session.hook("retry", async (event) => {
+    if (event.model?.providerID !== "openai" || !isNativePlanLimit(event.error)) return;
+    const step = nativeLimits.steps.get(event.sessionID);
+    if (!step) return;
+    event.decision = { retry: false };
+    if (step.recovery) return;
+    const switched = await handleNativeLimit(ctx, step, event.error);
+    if (switched && !step.outputStarted && event.attempt === 2) {
+      event.decision = { retry: true, delay: 0 };
+    }
+  }, scope).catch(async (e) => { await request.dispose(); throw e; });
+  nativeLimits.subscribers.add(ctx);
+  watchNativeSteps();
+  if (nativeLimits.subscribers.size === 1) log("native OpenAI usage-limit hooks registered");
+  return async () => {
+    const owner = nativeLimits.subscribers.values().next().value === ctx;
+    nativeLimits.subscribers.delete(ctx);
+    if (owner) {
+      nativeLimits.controller?.abort();
+      nativeLimits.controller = null;
+      watchNativeSteps();
+    }
+    if (!nativeLimits.subscribers.size) nativeLimits.steps.clear();
+    await Promise.all([request.dispose(), registration.dispose()]);
+  };
+}
+
+// "Logout": remove one identity. OpenCode OAuth credentials are revoked and
+// deleted through OpenCode's own API; file identities are removed from disk
+// (the live Codex login is cleared with `codex logout` when the CLI is found).
 async function logoutAccount(id) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
@@ -1245,14 +1412,15 @@ async function performRefresh(acc, { skipAdopt = false } = {}) {
     });
   }
   const j = safeParseJson(text);
-  if (!isPlainObject(j) || !j.access_token || !j.refresh_token) {
-    throw new RefreshError("token refresh response missing access_token/refresh_token", { fatal: false });
+  if (!isPlainObject(j) || typeof j.access_token !== "string" || !j.access_token.trim()) {
+    throw new RefreshError("token refresh response missing access_token", { fatal: false });
   }
   const claims = decodeJwtClaims(j.id_token);
   const authInfo = (claims && claims["https://api.openai.com/auth"]) || {};
   acc.idToken = j.id_token || acc.idToken;
   acc.accessToken = j.access_token;
-  acc.refreshToken = j.refresh_token;
+  // OAuth refresh responses may omit the refresh token when it didn't rotate.
+  if (typeof j.refresh_token === "string" && j.refresh_token.trim()) acc.refreshToken = j.refresh_token;
   if (authInfo.chatgpt_account_id) acc.accountId = authInfo.chatgpt_account_id;
   if (claims?.email) acc.email = claims.email;
   if (authInfo.chatgpt_plan_type) acc.planType = authInfo.chatgpt_plan_type;
@@ -1750,9 +1918,9 @@ function selectAccount(sessionID, tried) {
   return chosen;
 }
 
-function hasRetryableAccount() {
+function hasRetryableAccount(excluded) {
   const now = Date.now();
-  return visibleAccounts().some((a) => selectableAccount(a, now));
+  return visibleAccounts().some((a) => !excluded.has(a.id) && selectableAccount(a, now));
 }
 
 // Local tokens used through codex-proxy or native OpenAI in the last 5h / 7d. Used
@@ -2499,6 +2667,10 @@ function normalizeResponsesBody(input, { sessionID, model } = {}) {
   body.store = false;
   if (body.parallel_tool_calls === undefined) body.parallel_tool_calls = true;
   body.include = normalizeInclude(body.include);
+  if (typeof body.reasoning?.effort === "string") {
+    const effort = body.reasoning.effort.trim().toLowerCase();
+    if (Object.hasOwn(CODEX_EFFORT_FALLBACKS, effort)) body.reasoning.effort = CODEX_EFFORT_FALLBACKS[effort];
+  }
 
   if (body.max_output_tokens === undefined || body.max_output_tokens === null) {
     const legacy = body.max_completion_tokens ?? body.max_tokens;
@@ -2700,11 +2872,18 @@ function responseToolCalls(resp) {
   return calls;
 }
 
+function chatFinishReason(resp, hasTools) {
+  if (resp?.status === "incomplete") {
+    return resp.incomplete_details?.reason === "content_filter" ? "content_filter" : "length";
+  }
+  return hasTools ? "tool_calls" : "stop";
+}
+
 function chatCompletionFromResponse(resp, requestedModel) {
   const text = responseOutputText(resp);
   const reasoning = responseReasoningText(resp);
   const toolCalls = responseToolCalls(resp);
-  const finish = resp?.status === "incomplete" ? "length" : toolCalls.length ? "tool_calls" : "stop";
+  const finish = chatFinishReason(resp, toolCalls.length);
   const message = { role: "assistant", content: text || null };
   if (reasoning) message.reasoning_content = reasoning;
   if (toolCalls.length) message.tool_calls = toolCalls;
@@ -2798,7 +2977,7 @@ function createChatStreamSink(res, requestedModel) {
       if (j.type === "response.completed" || j.type === "response.incomplete") {
         const resp = j.response || {};
         const hasTools = responseToolCalls(resp).length > 0;
-        const finish = resp.status === "incomplete" ? "length" : hasTools ? "tool_calls" : "stop";
+        const finish = chatFinishReason(resp, hasTools);
         if (!finishSent) {
           finishSent = true;
           chunk({}, finish, { usage: chatUsageFromResponses(resp.usage) });
@@ -3358,7 +3537,11 @@ async function handleResponses(req, res, rawBody, kind) {
   };
   res.on("close", onClose);
 
-  const tried = new Set();
+  // A 401 permits one recovery per identity per request. Concurrent requests
+  // may already have replaced the rejected token before our next attempt.
+  const rejectedTokens = new Map();
+  const failedAuth = new Set();
+  let tried = new Set();
   const deadline = Date.now() + RETRY_BUDGET_MS;
   let attempt = 0;
   let lastFailure = null;
@@ -3368,9 +3551,9 @@ async function handleResponses(req, res, rawBody, kind) {
     while (!clientClosed && !res.writableEnded && attempt < MAX_ATTEMPTS && Date.now() < deadline) {
       const acc = selectAccount(sessionID, tried);
       if (!acc) {
-        const retryableLeft = hasRetryableAccount();
+        const retryableLeft = hasRetryableAccount(failedAuth);
         if (retryableLeft && lastFailure && lastFailure.retryable && !lastFailure.terminal && tried.size > 0) {
-          tried.clear();
+          tried = new Set(failedAuth);
           const delay = backoffDelay(attempt);
           if (Date.now() + delay >= deadline) break;
           await sleep(delay, () => clientClosed || res.writableEnded);
@@ -3382,8 +3565,7 @@ async function handleResponses(req, res, rawBody, kind) {
       runtime.attempts++;
       if (attempt > 1) runtime.retries++;
 
-      const forceRefresh = !!acc._forceRefreshOnce;
-      acc._forceRefreshOnce = false;
+      const forceRefresh = rejectedTokens.has(acc.id) && rejectedTokens.get(acc.id) === acc.accessToken;
       let token;
       try {
         token = await getFreshToken(acc, { force: forceRefresh });
@@ -3455,7 +3637,7 @@ async function handleResponses(req, res, rawBody, kind) {
         log(`req ${reqId}: account ${acc.label} cooling until ${acc.cooldownUntil ? new Date(acc.cooldownUntil).toISOString() : "?"} (${acc.cooldownReason})`);
         const currentActive = visibleAccountFor(activeAccount.id) || visibleAccounts()[0];
         if (currentActive && currentActive.id === acc.id) {
-          const sw = await rotateActiveAccount("usage_limit", { sessionID });
+          const sw = await rotateActiveAccount("usage_limit", { sessionID, expectedId: acc.id });
           if (sw.ok) {
             log(`req ${reqId}: auto-switched active account to ${sw.label} (${sw.active})`);
             // A transient throttle without a reset must not inherit the plan's
@@ -3471,12 +3653,12 @@ async function handleResponses(req, res, rawBody, kind) {
       }
       if (clientFinished && result.delivered) { tried.add(acc.id); break; }
       if (result.unauthorized) {
-        if (!acc._didForceRefresh) {
-          acc._didForceRefresh = true;
-          acc._forceRefreshOnce = true;
+        if (!rejectedTokens.has(acc.id)) {
+          rejectedTokens.set(acc.id, token);
           log(`req ${reqId}: 401 for ${acc.label} — forcing token refresh and retrying`);
           continue;
         }
+        failedAuth.add(acc.id);
         tried.add(acc.id);
         continue;
       }
@@ -3507,7 +3689,7 @@ async function handleResponses(req, res, rawBody, kind) {
       // If other accounts exist, try them quickly; only sleep when coming back around.
       if (selectAccount(sessionID, tried)) continue;
       await sleep(delay, () => clientClosed || res.writableEnded);
-      tried.clear();
+      tried = new Set(failedAuth);
     }
 
     if (success) return;
@@ -3979,6 +4161,9 @@ export default {
     loadUsage();
     refreshNativeUsage();
     ensureAccountsFresh({ force: true });
+    const disposeLimits = await installNativeLimitHooks(ctx).catch((e) => {
+      log(`native OpenAI retry hook registration failed: ${e?.message || e}`);
+    });
     syncOpenCodeIdentities({ force: true }).catch((e) => log(`opencode identity sync failed: ${e?.message || e}`));
     startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));
     // Keep plan quota fresh (and auto-switch at 100%) even when no dashboard polls /status.
@@ -3993,7 +4178,7 @@ export default {
     // location, so a location unload/reload disposing its plugin instance must not
     // tear down the proxy still used by other locations. The server lives on
     // globalThis and is replaced only by startServer() on an explicit code change.
-    return () => { saveStateNow(); };
+    return async () => { saveStateNow(); await disposeLimits?.(); };
   },
 };
 

@@ -11,7 +11,8 @@ import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import http from "node:http";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import Module, { createRequire } from "node:module";
 
@@ -819,7 +820,49 @@ await test("it: weekly in-stream failure honors a multi-day reset without exhaus
   }
 });
 
-await test("it: 401 triggers OAuth refresh, updates auth.json, retries same account", async () => {
+await test("it: 401 recovery resets for each request and preserves an unrotated refresh token", async () => {
+  const mock = await startMock();
+  const model = "gpt-5.6-luna";
+  const { blocks } = makeSuccessEvents({ model });
+  mock.state.tokenHandler = (_, res) => {
+    const n = mock.state.tokenRequests.length;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({
+      access_token: fakeJwt({ n, exp: Math.floor(Date.now() / 1000) + 3600 }),
+      refresh_token: n === 1 ? undefined : null, expires_in: 3600,
+    }));
+  };
+  mock.state.handler = (_, headers, res) => {
+    const n = mock.state.requests.length;
+    if (n % 2 || n > 4) {
+      res.writeHead(401, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "Unauthorized" } }));
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(blocks.join(""));
+  };
+  const proxy = await startProxy(mock.port);
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "refresh@example.com", accountId: "test", refreshToken: "rt" }));
+    for (const status of [200, 200, 401]) {
+      const r = await fetch(`${proxy.base}/v1/responses`, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model, input: "hi", stream: false, reasoning: { effort: "ultra" } }),
+      });
+      assert.equal(r.status, status);
+      await r.json();
+      assert.equal(JSON.parse(fs.readFileSync(proxy.authFile)).tokens.refresh_token, "rt");
+    }
+    assert.deepEqual(mock.state.tokenRequests.map(f => f.refresh_token), ["rt", "rt", "rt"]);
+    assert.equal(mock.state.requests.length, 6);
+    for (const request of mock.state.requests) assert.equal(request.body.reasoning.effort, "max");
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
+await test("it: expired JWT triggers OAuth refresh and updates auth.json", async () => {
   const mock = await startMock();
   const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "refreshed ok" });
   const oldToken = fakeJwt({ email: "c@example.com", "https://api.openai.com/auth": { chatgpt_account_id: "acct-c", chatgpt_plan_type: "plus" }, exp: Math.floor(Date.now() / 1000) - 10 }); // expired by JWT, but file says future? force via expired field below
@@ -928,6 +971,34 @@ await test("it: terminal 400 model_not_found is forwarded without retry; in-band
     assert.equal(evs.at(-1).json.type, "response.completed");
     assert.ok(evs.some((e) => e.json.type === "response.output_text.delta" && e.json.delta === "second try ok"));
     assert.ok(mock.state.requests.length >= 4);
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+  }
+});
+
+await test("it: chat preserves incomplete reasons and maps Ultra to max", async () => {
+  const mock = await startMock();
+  const proxy = await startProxy(mock.port);
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "chat@example.com", accountId: "acct-chat" }));
+    for (const [reason, finish] of [["content_filter", "content_filter"], ["max_output_tokens", "length"]]) {
+      mock.state.handler = (_, __, res) => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(sseBlock("response.incomplete", {
+          type: "response.incomplete", response: { status: "incomplete", incomplete_details: { reason }, output: [] },
+        }));
+      };
+      for (const stream of [false, true]) {
+        const r = await fetch(`${proxy.base}/v1/chat/completions`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "gpt-5.6-luna", stream, messages: [{ role: "user", content: "hi" }], reasoning_effort: "ultra" }),
+        });
+        const result = stream ? readSse(await r.text()).find(c => c.json?.choices[0].finish_reason)?.json : await r.json();
+        assert.equal(result.choices[0].finish_reason, finish);
+        assert.equal(mock.state.requests.at(-1).body.reasoning.effort, "max");
+      }
+    }
   } finally {
     await proxy.stop();
     mock.server.close();
@@ -1448,6 +1519,25 @@ await test("it: saved 99% windows show cooling and block manual activation and r
     await proxy.stop();
     fs.rmSync(dir, { recursive: true, force: true });
     mock.server.close();
+  }
+});
+
+await test("it: OpenCode native limit hooks switch once, confirm activation and bound retries", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-native-"));
+  try {
+    await promisify(execFile)(process.execPath, [path.join(ROOT, "test", "native-limits.mjs")], {
+      timeout: 15000,
+      env: {
+        ...process.env, HOME: dir, USERPROFILE: dir, CODEX_HOME: dir,
+        CODEX_PROXY_PORT: String(await freePort()), CODEX_PROXY_AUTH_FILES: "", CODEX_PROXY_AUTH_DIR: "",
+        CODEX_PROXY_ACCOUNTS_DIR: path.join(dir, "accounts"), CODEX_PROXY_NO_REGISTER: "1",
+        CODEX_PROXY_OPENCODE_DB: "off", CODEX_PROXY_USAGE_URL: "off",
+        CODEX_PROXY_STATE: path.join(dir, "state.json"), CODEX_PROXY_LOG: path.join(dir, "proxy.log"),
+        CODEX_PROXY_USAGE_JSONL: path.join(dir, "ledger.jsonl"), CODEX_PROXY_USAGE_JSON: path.join(dir, "usage.json"),
+      },
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
