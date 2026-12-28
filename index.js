@@ -1390,16 +1390,27 @@ async function refreshWhamQuota(acc) {
     const s = parseWin(rl.secondary_window);
     const q = acc.quota || (acc.quota = {});
     let changed = false;
+    const setWindow = (pctField, resetField, winField, pctValue, resetAt, winMin) => {
+      // Once a window has been marked 100% (e.g. after a usage-limit error),
+      // don't let wham's 99% reading lower it again before that window resets.
+      const prevPct = Number(q[pctField]) || 0;
+      const prevReset = Number(q[resetField]) || 0;
+      const keepReached = prevPct >= 100 && prevReset && resetAt === prevReset && resetAt > Date.now() && Number(pctValue) < 100;
+      q[pctField] = keepReached ? 100 : pctValue;
+      q[resetField] = resetAt;
+      if (winMin) q[winField] = Math.round(winMin);
+      changed = true;
+    };
     for (const w of [p, s]) {
       if (!w || w.pct == null) continue;
       if (w.winMin && Math.abs(w.winMin - 300) < 5) {
-        q.primaryUsedPercent = w.pct; q.primaryResetAt = w.resetAt; q.primaryWindowMinutes = Math.round(w.winMin); changed = true;
+        setWindow("primaryUsedPercent", "primaryResetAt", "primaryWindowMinutes", w.pct, w.resetAt, w.winMin);
       } else if (w.winMin && Math.abs(w.winMin - 10080) < 60) {
-        q.secondaryUsedPercent = w.pct; q.secondaryResetAt = w.resetAt; q.secondaryWindowMinutes = Math.round(w.winMin); changed = true;
+        setWindow("secondaryUsedPercent", "secondaryResetAt", "secondaryWindowMinutes", w.pct, w.resetAt, w.winMin);
       } else if (w === p) {
-        q.primaryUsedPercent = w.pct; q.primaryResetAt = w.resetAt; if (w.winMin) q.primaryWindowMinutes = Math.round(w.winMin); changed = true;
+        setWindow("primaryUsedPercent", "primaryResetAt", "primaryWindowMinutes", w.pct, w.resetAt, w.winMin);
       } else {
-        q.secondaryUsedPercent = w.pct; q.secondaryResetAt = w.resetAt; if (w.winMin) q.secondaryWindowMinutes = Math.round(w.winMin); changed = true;
+        setWindow("secondaryUsedPercent", "secondaryResetAt", "secondaryWindowMinutes", w.pct, w.resetAt, w.winMin);
       }
     }
     if (typeof j.plan_type === "string" && j.plan_type) { q.planType = j.plan_type; if (!acc.planType) acc.planType = j.plan_type; }
@@ -1592,6 +1603,27 @@ function quotaExhausted(acc, now = Date.now()) {
   if (!q) return false;
   return quotaWindowExhausted(q.primaryUsedPercent, q.primaryResetAt, now) ||
     quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now);
+}
+
+// A usage-limit error means the account really is out for the current window,
+// even if wham/usage still reports 99% (subscription sharing often fires at 99%).
+// Mark that window 100% and keep the account out of rotation until it resets.
+function markQuotaReached(acc, reason = "usage_limit_reached", now = Date.now()) {
+  if (!acc) return;
+  const q = acc.quota || (acc.quota = {});
+  const primaryReset = Number(q.primaryResetAt) || 0;
+  const secondaryReset = Number(q.secondaryResetAt) || 0;
+  const wantsWeekly = /weekly|week/.test(String(reason || "").toLowerCase());
+  if (wantsWeekly && secondaryReset > now) q.secondaryUsedPercent = Math.max(Number(q.secondaryUsedPercent) || 0, 100);
+  else if (primaryReset > now) q.primaryUsedPercent = Math.max(Number(q.primaryUsedPercent) || 0, 100);
+  else if (secondaryReset > now) q.secondaryUsedPercent = Math.max(Number(q.secondaryUsedPercent) || 0, 100);
+  else q.primaryUsedPercent = Math.max(Number(q.primaryUsedPercent) || 0, 100);
+  q.updatedAt = now;
+  if (acc.email) quotaByEmail[String(acc.email).toLowerCase()] = { ...q };
+  const resetAt = [primaryReset, secondaryReset].filter((t) => t > now).sort((a, b) => a - b)[0] || (now + 5 * 60 * 1000);
+  acc.cooldownUntil = Math.max(Number(acc.cooldownUntil) || 0, resetAt);
+  acc.cooldownReason = reason;
+  scheduleStateSave();
 }
 
 // Usable for a new attempt: logged in, not cooling, and plan quota not at 100%.
@@ -2780,6 +2812,13 @@ function isUsageLimitResult(result) {
   return /usage.?limit|rate.?limit|too many requests|limit reached/.test(text);
 }
 
+// True for actual plan-usage exhaustion errors (not transient rate limits).
+function isQuotaLimitError(result) {
+  if (!result) return false;
+  const text = `${result.code || ""} ${result.message || ""}`.toLowerCase();
+  return /usage.?limit|usage_limit_reached|subscription_sharing_usage_limit|chatgpt usage limit/.test(text);
+}
+
 function rateLimitCooldown(err, j, headers) {
   // cooldown: resets_at / resets_in_seconds in body, or Retry-After header, else 5 minutes
   let cooldownUntil = 0;
@@ -3305,6 +3344,7 @@ async function handleResponses(req, res, rawBody, kind) {
       if (result.rateLimited || isUsageLimitResult(result)) {
         // Usage-limit / 429: cool the account (when a reset time is known) and, if
         // it was the active account, switch active to the next account with quota.
+        if (isQuotaLimitError(result)) markQuotaReached(acc, result.code || result.message || "usage_limit_reached");
         if (result.cooldownUntil) {
           acc.cooldownUntil = Math.max(acc.cooldownUntil || 0, result.cooldownUntil);
           acc.cooldownReason = result.code || "usage_limit_reached";
@@ -3481,6 +3521,17 @@ async function handleRequest(req, res) {
       return sendJson(res, 200, await codexLoginFor(target));
     }
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
+    if (typeof j.exhaust === "string" || typeof j.markReached === "string") {
+      const id = typeof j.exhaust === "string" ? j.exhaust : j.markReached;
+      ensureAccountsFresh();
+      await syncOpenCodeIdentities({ force: true });
+      const target = visibleAccounts().find((a) => a.id === id || a.label === id || a.email === id) || accounts.get(id);
+      if (!target) return sendJson(res, 404, jsonError(`account ${id} not found`, "invalid_request_error"));
+      markQuotaReached(target, "manual_exhaust");
+      if (activeAccount.id === target.id) await rotateActiveAccount("manual_exhaust");
+      scheduleStateSave();
+      return sendJson(res, 200, { ok: true, exhausted: target.id, label: target.label, cooldownUntil: target.cooldownUntil });
+    }
     if (typeof j.setActive === "string") return sendJson(res, 200, await setActiveAccount(j.setActive));
     if (typeof j.active === "string") return sendJson(res, 200, await setActiveAccount(j.active));
     if (typeof j.switch === "string") return sendJson(res, 200, j.switch === "next" ? await rotateActiveAccount("api") : await setActiveAccount(j.switch));

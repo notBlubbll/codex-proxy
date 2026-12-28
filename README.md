@@ -247,9 +247,12 @@ Every identity in the pool is used as follows:
 - **Auto-switch active account at 100%.** When the active account's 5-hour (or weekly) window reaches
   100% — or it returns a usage-limit error — codex-proxy automatically switches the active account to
   the next visible identity (acc1 → acc2 → …) that still has quota left, repins live sessions, and
-  activates the matching OpenCode credential. Exhausted identities are skipped by selection until
-  their reset time passes. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next
-  with quota) / `{"switch":"<account-id>"}` (specific account).
+  activates the matching OpenCode credential. A usage-limit error also marks that account's current
+  window 100% (even if `wham/usage` still says 99%) and cools it until its reset time, so it is not
+  activated again while exhausted. Exhausted identities are skipped by selection until their reset
+  time passes. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
+  `{"switch":"<account-id>"}` (specific account); `POST /accounts {"exhaust":"<account-id>"}` marks
+  one as reached.
 
 ## Usage dashboard (OpenCode Desktop)
 
@@ -332,7 +335,7 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `GET /v1/models`, `GET /v1/models/<id>` | Codex model catalog (OpenAI list shape + Codex metadata) |
 | `GET /status` | active streams, retries, identities (masked label + full email for hover tooltips), quota, pins, sessions, recent errors |
 | `GET /accounts` | registered Codex identities (never tokens), source kind, quota, pins, cache counts |
-| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to emulated Codex OAuth), `{"codexLogin":true,"account":"<id>"}` (emulated Codex OAuth for an unconfirmed account), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"switch":true}` / `{"switch":"next"}` (next account with quota), `{"switch":"acc-…" \| "oc-cred_…"}` (specific account), `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
+| `POST /accounts` | `{"login":true}` (OpenCode OAuth flow; falls back to emulated Codex OAuth), `{"codexLogin":true,"account":"<id>"}` (emulated Codex OAuth for an unconfirmed account), `{"logout":"acc-…" \| "oc-cred_…"}`, `{"setActive":"acc-…" \| "oc-cred_…"}`, `{"switch":true}` / `{"switch":"next"}` (next account with quota), `{"switch":"acc-…" \| "oc-cred_…"}` (specific account), `{"exhaust":"acc-…" \| "oc-cred_…"}` (mark reached), `{"capture":true}`, `{"import":"path" \| ["path",…]}`, `{"remove":"acc-…"}`, `{"pin":{"session":"ses_…","account":"acc-…"}}`, `{"unpin":"ses_…"}`, `{"refresh":true}`, `{"reload":true}` |
 | `POST /switch` | switch active account: `{}` / `{"next":true}` → next with quota; `{"account":"acc-…" \| "oc-cred_…"}` → specific account |
 | `GET /usage` | requests/tokens (input, output, reasoning, cached, cost, cache-hit %, avg ms, TTFT) per `24u`/`24h`/`7d`/`30d`/`all`, per model and per identity, plus the pricing table |
 | `GET /usage/series` | time buckets `?window=24u\|24h\|7d\|30d\|all&bucket=<ms>`; `&bins=N` returns the dashboard's N-bin series |

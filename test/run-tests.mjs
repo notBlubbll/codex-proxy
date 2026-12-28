@@ -1330,6 +1330,7 @@ await test("it: usage limit auto-switches active account + switch API", async ()
     assert.equal(st.accounts.find((x) => x.id === idB).active, true, "active switched to B");
     assert.equal(st.accounts.find((x) => x.id === idA).active, false);
     assert.equal(st.accounts.find((x) => x.id === idA).cooling, true, "A cooled");
+    assert.equal(st.accounts.find((x) => x.id === idA).quota.primaryUsedPercent, 100, "A marked 100% reached");
     assert.equal(st.pins.find((p) => p.session === "ses_auto_switch").account, idB);
   } finally {
     await proxy.stop();
