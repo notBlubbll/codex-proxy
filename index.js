@@ -636,6 +636,7 @@ function openExternalUrl(url) {
 }
 
 const ocSync = (globalThis.__codexProxyOcSync ||= { at: 0, promise: null });
+if (!(ocSync.failed instanceof Map)) ocSync.failed = new Map(); // conn id -> { until, message }
 
 // Mirror OpenCode's OpenAI OAuth connections (chatgpt-token-sharing and the
 // legacy Codex browser/device methods) into the codex-proxy account pool.
@@ -660,11 +661,31 @@ async function syncOpenCodeIdentities({ force = false } = {}) {
     const seen = new Set();
     for (const conn of conns) {
       if (!conn || conn.type !== "credential" || conn.method !== "oauth") continue;
+      const cachedFail = ocSync.failed.get(conn.id);
+      if (cachedFail && cachedFail.until > Date.now()) continue;
       let value = null;
       try {
         const r = await ctx.integration.connection.resolve(conn);
         value = r?.data ?? r;
-      } catch (e) { log(`opencode credential resolve failed (${conn.id}): ${e?.message || e}`); continue; }
+        ocSync.failed.delete(conn.id);
+      } catch (e) {
+        const msg = String(e?.message || e);
+        const revoked = /expired or was revoked|connect again|invalid_grant|refresh.?token/i.test(msg);
+        let removed = false;
+        if (revoked) {
+          // Dead OpenCode credential (e.g. an old duplicate sign-in): remove it
+          // from OpenCode's store once instead of retrying it every few seconds.
+          try {
+            const q = opencodeLocationQuery();
+            await opencodeApiRequest("DELETE", `/api/credential/${encodeURIComponent(conn.id)}${q ? `?${q}` : ""}`);
+            removed = true;
+          } catch (e2) { log(`OpenCode credential cleanup failed (${conn.id}): ${e2?.message || e2}`); }
+        }
+        // Back off so a broken credential never spams the log on every sync.
+        ocSync.failed.set(conn.id, { until: Date.now() + (revoked ? 30 : 5) * 60 * 1000, message: msg });
+        log(`opencode credential ${removed ? "removed" : "resolve failed"} (${conn.id}${conn.label ? ` ${conn.label}` : ""}): ${msg}`);
+        continue;
+      }
       if (!value || value.type !== "oauth") continue;
       const methodID = value.methodID;
       if (methodID !== "chatgpt-token-sharing" && methodID !== "chatgpt-browser" && methodID !== "chatgpt-headless") continue;
@@ -706,6 +727,9 @@ async function syncOpenCodeIdentities({ force = false } = {}) {
         accounts.delete(id);
         log(`opencode identity removed: ${acc.label}`);
       }
+    }
+    for (const id of [...ocSync.failed.keys()]) {
+      if (!conns.some((c) => c && c.id === id)) ocSync.failed.delete(id);
     }
   })().finally(() => { ocSync.promise = null; });
   return ocSync.promise;

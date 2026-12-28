@@ -201,7 +201,9 @@ never loses the previous one:
   `auth.openai.com` authorization URL in your browser, and polls OpenCode's attempt status. OpenCode
   stores the resulting credential in its own credential store; the new account appears in Accounts
   automatically as an `opencode` identity. If OpenCode's OAuth endpoint is unavailable it falls back
-  to the **emulated Codex OAuth** flow below (no Codex install needed).
+  to the **emulated Codex OAuth** flow below (no Codex install needed). Expired/revoked OpenCode
+  credentials (e.g. old duplicate sign-ins) are removed from OpenCode's store once and retried with
+  backoff instead of spamming the log every sync.
 - **Codex login (emulated Codex OAuth, full Codex permissions)** — for 5h/weekly plan usage on
   token-sharing-only accounts, codex-proxy runs the Codex CLI OAuth flow itself: client
   `app_EMoamEEZ73f0CkXaXp7hrann`, scopes `openid profile email offline_access api.connectors.read
