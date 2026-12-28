@@ -885,10 +885,15 @@ async function setActiveAccount(id) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
   const visible = visibleAccounts();
-  const target = visible.find((a) => a.id === id || a.label === id || a.email === id) || accounts.get(id);
+  const target = visible.find((a) => a.id === id || a.label === id || a.email === id) || visibleAccountFor(id);
   if (!target) return { ok: false, error: "not_found", message: `Account ${id} not found` };
-  activeAccount.id = target.id;
   const now = Date.now();
+  if (!selectableAccount(target, now)) {
+    if (quotaExhausted(target, now)) return { ok: false, error: "quota_reached", message: "Account quota reached. Wait for the reset." };
+    if (target.needsLogin) return { ok: false, error: "needs_login", message: "Sign in before activating this account." };
+    return { ok: false, error: "cooling", message: "Account is cooling down." };
+  }
+  activeAccount.id = target.id;
   for (const [sid, s] of sessions) {
     if (now - s.last <= SESSION_LIVE_MS) setPin(sid, target.id);
   }
@@ -907,7 +912,7 @@ async function setActiveAccount(id) {
 // Switch the active account to the next identity (in visible acc1, acc2, … order,
 // wrapping around) that is usable and has quota left. Prefers accounts with a
 // known quota reading; falls back to any usable account. Used automatically when
-// the active account hits 100% (5h or weekly) or a usage-limit error, and by the
+// the active account hits the quota threshold or a usage-limit error, and by the
 // switch API (POST /accounts {"switch": true} / POST /switch).
 async function rotateActiveAccount(reason = "quota", { sessionID = "" } = {}) {
   ensureAccountsFresh();
@@ -919,7 +924,7 @@ async function rotateActiveAccount(reason = "quota", { sessionID = "" } = {}) {
   const currentIdx = vis.findIndex((a) => a.id === currentId);
   const start = currentIdx >= 0 ? currentIdx + 1 : 0;
   const ordered = [...vis.slice(start), ...vis.slice(0, start)].filter((a) => a.id !== currentId);
-  const canUse = (a) => !!a && !a.needsLogin && !(a.cooldownUntil > now) && !quotaExhausted(a, now);
+  const canUse = (a) => selectableAccount(a, now);
   let next = ordered.find((a) => canUse(a) && a.quota && a.quota.primaryUsedPercent != null);
   if (!next) next = ordered.find(canUse);
   if (!next) return { ok: false, error: "no_available_account", message: "No other account with available quota" };
@@ -947,7 +952,7 @@ async function rotateActiveAccount(reason = "quota", { sessionID = "" } = {}) {
 
 const autoSwitchState = (globalThis.__codexProxyAutoSwitch ||= { promise: null });
 
-// If the active account's quota is at 100% (5h primary or weekly secondary),
+// If the active account reaches its quota threshold (5h or weekly),
 // switch active to the next account that still has quota.
 async function maybeRotateActiveFromQuota(reason = "quota") {
   if (autoSwitchState.promise) return autoSwitchState.promise;
@@ -957,7 +962,7 @@ async function maybeRotateActiveFromQuota(reason = "quota") {
     if (!current || !quotaExhausted(current)) return null;
     const idx = vis.findIndex((a) => a.id === current.id);
     const q = current.quota || {};
-    log(`active account acc${idx + 1} ${current.label} reached 100% quota (5h ${q.primaryUsedPercent ?? "?"}% / wk ${q.secondaryUsedPercent ?? "?"}%)`);
+    log(`active account acc${idx + 1} ${current.label} reached quota (5h ${q.primaryUsedPercent ?? "?"}% / wk ${q.secondaryUsedPercent ?? "?"}%)`);
     return await rotateActiveAccount(reason);
   })().catch((e) => { log(`auto-switch check failed: ${e?.message || e}`); return null; })
     .finally(() => { autoSwitchState.promise = null; });
@@ -1590,10 +1595,6 @@ async function refreshAllQuotas() {
   await maybeRotateActiveFromQuota("quota");
 }
 
-function usableAccount(acc, now = Date.now()) {
-  return !!acc && !acc.needsLogin && !(acc.cooldownUntil > now);
-}
-
 function quotaWindowExhausted(pct, resetAt, now = Date.now()) {
   const p = Number(pct);
   // ChatGPT reports 99% when the subscription-sharing/5h limit is already hit
@@ -1603,11 +1604,20 @@ function quotaWindowExhausted(pct, resetAt, now = Date.now()) {
   return !r || r > now; // a reached window whose reset time has passed is fresh again
 }
 
-function quotaExhausted(acc, now = Date.now()) {
+// Derive cooldown from the same quota snapshot used for routing, including
+// after reload. null = available, 0 = reached without a known reset time.
+function quotaReachedResetAt(acc, now = Date.now()) {
   const q = acc?.quota;
-  if (!q) return false;
-  return quotaWindowExhausted(q.primaryUsedPercent, q.primaryResetAt, now) ||
-    quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now);
+  if (!q) return null;
+  const primary = quotaWindowExhausted(q.primaryUsedPercent, q.primaryResetAt, now);
+  const weekly = quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now);
+  if (!primary && !weekly) return null;
+  // Both windows must have capacity before the account can be used again.
+  return Math.max(primary ? Number(q.primaryResetAt) || 0 : 0, weekly ? Number(q.secondaryResetAt) || 0 : 0);
+}
+
+function quotaExhausted(acc, now = Date.now()) {
+  return quotaReachedResetAt(acc, now) !== null;
 }
 
 // A usage-limit error means the account really is out for the current window,
@@ -1631,9 +1641,9 @@ function markQuotaReached(acc, reason = "usage_limit_reached", now = Date.now())
   scheduleStateSave();
 }
 
-// Usable for a new attempt: logged in, not cooling, and plan quota not at 100%.
+// Manual activation, rotation, and requests share the same eligibility check.
 function selectableAccount(acc, now = Date.now()) {
-  return usableAccount(acc, now) && !quotaExhausted(acc, now);
+  return !!acc && !acc.needsLogin && !(acc.cooldownUntil > now) && !quotaExhausted(acc, now);
 }
 
 function quotaScore(acc) {
@@ -1711,7 +1721,7 @@ function selectAccount(sessionID, tried) {
   }
   // "Set active account": the chosen identity leads for new sessions (existing
   // sessions are repinned when it is set). Falls back to normal selection when
-  // it is cooling down, needs login, already hit 100% quota, or failed this request.
+  // it is cooling down, needs login, reached quota, or failed this request.
   if (activeAccount.id && !tried.has(activeAccount.id)) {
     const preferred = visibleAccountFor(activeAccount.id);
     if (preferred && selectableAccount(preferred, now)) {
@@ -1720,9 +1730,7 @@ function selectAccount(sessionID, tried) {
       return preferred;
     }
   }
-  let list = visibleAccounts().filter((a) => selectableAccount(a, now) && !tried.has(a.id));
-  // All remaining accounts may be at 100% (e.g. waiting for a reset): still try them.
-  if (!list.length) list = visibleAccounts().filter((a) => usableAccount(a, now) && !tried.has(a.id));
+  const list = visibleAccounts().filter((a) => selectableAccount(a, now) && !tried.has(a.id));
   if (!list.length) return null;
   list.sort((a, b) =>
     liveSessionCount(a.id, now) - liveSessionCount(b.id, now) ||
@@ -1738,12 +1746,7 @@ function selectAccount(sessionID, tried) {
 
 function hasRetryableAccount() {
   const now = Date.now();
-  for (const a of visibleAccounts()) {
-    if (a.needsLogin) continue;
-    if (a.cooldownUntil > now) continue;
-    return true;
-  }
-  return false;
+  return visibleAccounts().some((a) => selectableAccount(a, now));
 }
 
 // Local tokens this account used through codex-proxy in the last 5h / 7d. Used
@@ -1781,6 +1784,10 @@ function accountSummary(acc) {
   const effectiveActiveId = activeAccount.id && vis.some((a) => a.id === activeAccount.id)
     ? activeAccount.id
     : (vis[0] ? vis[0].id : null);
+  const now = Date.now();
+  const quotaReset = quotaReachedResetAt(acc, now);
+  const explicitCooldown = acc.cooldownUntil > now ? acc.cooldownUntil : 0;
+  const cooldownUntil = Math.max(explicitCooldown, quotaReset || 0);
   return {
     id: acc.id,
     label: maskEmail(acc.label || acc.email || acc.id),
@@ -1791,7 +1798,7 @@ function accountSummary(acc) {
     sourceKind: isOpenCode ? "opencode-oauth" : primary ? "codex-login" : cached ? "cached-identity" : "file",
     primary,
     cached,
-    active: acc.id === effectiveActiveId,
+    active: acc.id === effectiveActiveId && selectableAccount(acc, now),
     opencode: isOpenCode,
     opencodeMethod: isOpenCode ? (acc.opencodeMethod || null) : null,
     format: acc.format,
@@ -1800,9 +1807,9 @@ function accountSummary(acc) {
     needsLoginReason: acc.needsLogin ? acc.needsLoginReason : null,
     expiresAt: acc.expiresAt,
     expiresInSec: Math.max(0, Math.round((acc.expiresAt - Date.now()) / 1000)),
-    cooldownUntil: acc.cooldownUntil || 0,
-    cooldownReason: acc.cooldownReason || null,
-    cooling: (acc.cooldownUntil || 0) > Date.now(),
+    cooldownUntil,
+    cooldownReason: (explicitCooldown && acc.cooldownReason) || (quotaReset !== null ? "quota_reached" : null),
+    cooling: quotaReset !== null || cooldownUntil > now,
     quota: confirmed && acc.quota ? {
       primaryUsedPercent: q.primaryUsedPercent ?? null,
       primaryResetAt: q.primaryResetAt ?? null,

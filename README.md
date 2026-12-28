@@ -244,14 +244,13 @@ Every identity in the pool is used as follows:
   by a 30s background check). A 429 or usage-limit error (including an HTTP 400 with "ChatGPT usage
   limit reached…") puts that identity on cooldown until its reset and the request fails over to
   another usable identity; the pin moves too. When none is usable, the real 429 error is returned.
-- **Auto-switch active account at 100%.** When the active account's 5-hour (or weekly) window reaches
-  100% (>=99% counts as reached, since ChatGPT reports 99% at the limit) — or it returns a usage-limit
-  error — codex-proxy automatically switches the active account to
+- **Auto-switch at the quota limit.** ChatGPT can report 99% at the limit. When either the 5-hour
+  or weekly window reaches 99%, or the active account returns a usage-limit error, codex-proxy switches to
   the next visible identity (acc1 → acc2 → …) that still has quota left, repins live sessions, and
   activates the matching OpenCode credential. A usage-limit error also marks that account's current
-  window 100% (even if `wham/usage` still says 99%) and cools it until its reset time, so it is not
-  activated again while exhausted. Exhausted identities are skipped by selection until their reset
-  time passes. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
+  window 100% (even if `wham/usage` still says 99%). The dashboard shows **cooling** with a countdown
+  when the reset time is known. Routing and manual activation skip cooling accounts until all reached
+  windows reset. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
   `{"switch":"<account-id>"}` (specific account); `POST /accounts {"exhaust":"<account-id>"}` marks
   one as reached.
 

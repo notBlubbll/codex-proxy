@@ -322,7 +322,7 @@ await test("estimateCost: per-model pricing, cache discount and >272k tier", () 
     const c = T.opencodeCostFor(id)[0];
     assert.ok(c.input > 0 && c.output > 0, `opencode cost ${id}`);
   }
-  // quota exhaustion: 100% in a live window (5h or weekly), fresh again after reset
+  // quota exhaustion: >=99% in a live window (5h or weekly), fresh again after reset
   const now = Date.now();
   assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now + 3600e3 } }), true);
   assert.equal(T.quotaExhausted({ quota: { primaryUsedPercent: 100, primaryResetAt: now - 1000 } }), false);
@@ -1281,6 +1281,45 @@ await test("it: Set active account prefers it for new sessions and reports activ
   }
 });
 
+await test("it: saved 99% windows show cooling and block manual activation and requests after reload", async () => {
+  const mock = await startMock();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-cooling-"));
+  const state = path.join(dir, "state.json");
+  const fiveHour = Date.now() + 3600e3;
+  const weekly = Date.now() + 86400e3;
+  const quotas = {
+    "a@example.com": { primaryUsedPercent: 99, primaryResetAt: fiveHour, secondaryUsedPercent: 16, secondaryResetAt: weekly },
+    "b@example.com": { primaryUsedPercent: 99, primaryResetAt: fiveHour, secondaryUsedPercent: 99, secondaryResetAt: weekly },
+    "c@example.com": { primaryUsedPercent: 99, primaryResetAt: Date.now() - 1000, secondaryUsedPercent: 99, secondaryResetAt: weekly },
+  };
+  fs.writeFileSync(state, JSON.stringify({ quotas }));
+  const authFiles = Object.keys(quotas).map((email) => {
+    const file = path.join(dir, `${email[0]}.json`);
+    fs.writeFileSync(file, JSON.stringify(codexAuthFile({ email, accountId: `acct-${email[0]}`, expiresInSec: 7200 })));
+    return file;
+  });
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_STATE: state, CODEX_PROXY_AUTH_FILES: authFiles.join(",") });
+  try {
+    const post = (url, body) => fetch(proxy.base + url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const { accounts } = await (await fetch(`${proxy.base}/status`)).json();
+    assert.equal(accounts.length, 3);
+    for (const a of accounts) {
+      assert.equal(a.cooling, true);
+      assert.equal(a.cooldownReason, "quota_reached");
+      assert.equal(a.cooldownUntil, a.source === "a.json" ? fiveHour : weekly);
+      assert.equal(a.active, false);
+    }
+    assert.equal((await (await post("/accounts", { setActive: accounts[0].id })).json()).error, "quota_reached");
+    assert.equal((await (await post("/switch", { account: accounts[1].id })).json()).error, "quota_reached");
+    assert.equal((await post("/v1/responses", { model: "gpt-5.6-luna", input: "hi", stream: false })).status, 503);
+    assert.equal(mock.state.requests.length, 0);
+  } finally {
+    await proxy.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+    mock.server.close();
+  }
+});
+
 await test("it: usage limit auto-switches active account + switch API", async () => {
   const mock = await startMock();
   const { blocks } = makeSuccessEvents({ model: "gpt-5.6-luna", text: "from B" });
@@ -1327,6 +1366,8 @@ await test("it: usage limit auto-switches active account + switch API", async ()
     assert.equal(r.status, 200);
     const out = await r.json();
     assert.equal(out.output[0].content[0].text, "from B");
+    const blocked = await (await post("/switch", { account: idA })).json();
+    assert.equal(blocked.ok, false);
     const st = await (await fetch(`${proxy.base}/status`)).json();
     assert.equal(st.accounts.find((x) => x.id === idB).active, true, "active switched to B");
     assert.equal(st.accounts.find((x) => x.id === idA).active, false);
@@ -1473,7 +1514,12 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
     assert.ok(rendered.includes("$1.23 est."), "header cost");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
-    assert.ok(rendered.includes('"account-set-active-acc-2"') && rendered.includes('"account-active-acc-1"'), "Set active buttons / active badge");
+    assert.ok(rendered.includes('"account-active-acc-1"'), "active badge");
+    assert.match(rendered, /cooling \d/, "cooling countdown");
+    assert.ok(!rendered.includes('"account-set-active-acc-2"'), "cooling account cannot be activated");
+    const ready = { ...status, accounts: status.accounts.map((a) => ({ ...a, cooling: false, cooldownUntil: 0, quota: null })) };
+    const renderedReady = JSON.stringify(panel.render(envFor({ statusReport: ready }, true), view, { width: 440, active: true }));
+    assert.ok(renderedReady.includes('"account-set-active-acc-2"'), "Set active returns after reset");
     assert.ok(rendered.includes('"account-bar-5h-acc-1"') && rendered.includes('"account-bar-wk-acc-1"'), "small 5h + weekly bars inside each account");
     assert.ok(rendered.includes('"account-logout-acc-1"'), "Logout button per account");
     const renderedU = JSON.stringify(panel.render(envFor({ statusReport: unconfirmedStatus }, true), view, { width: 440, active: true }));

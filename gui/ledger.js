@@ -137,7 +137,7 @@ function buildModels(env, view, pal, v, innerW) {
 
 function accountStatus(a) {
   if (a.needsLogin) return "login needed";
-  if (a.cooling) return `cooling ${fmt.fmtCountdown((a.cooldownUntil - Date.now()) / 1000)}`;
+  if (a.cooling) return a.cooldownUntil ? `cooling ${fmt.fmtCountdown((a.cooldownUntil - Date.now()) / 1000)}` : "cooling";
   if (a.liveSessions > 0) return `${a.liveSessions} live`;
   return "idle";
 }
@@ -263,7 +263,7 @@ function buildAccounts(env, view, pal, v, innerW) {
             [ui.text("Codex login", { ...MICRO, color: "text-chrome", noWrap: true })],
           )
         : null;
-      const setActiveBtn = a.active
+      const setActiveBtn = bad ? null : a.active
         ? ui.row({ key: `account-active-${a.id}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-1", border: "border-base", borderWidth: 0.5, help: `${displayLabel} is the active account (${hoverLabel})` }, [
             ui.text("Active", { ...MICRO, color: "text-muted", noWrap: true }),
           ])
