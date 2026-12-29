@@ -96,7 +96,10 @@ API-equivalent pricing (USD per 1M tokens, base rates plus the >272k context tie
 models.dev table the dashboard uses; `opencode.codex.json` has matching `cost` entries on every
 model. The older 6.0 models (`gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`) and any 6.2 model with a 6.3
 counterpart (`gpt-6.2-astra`) are registered disabled by default (and marked `"disabled": true` in
-`opencode.codex.json`); they stay callable through the proxy. If `@opencode/plugin` is unavailable
+`opencode.codex.json`); they stay callable through the proxy. The snippet's `providers.openai.models`
+block disables the separate `-fast` aliases in OpenCode. Merge that block into your `opencode.json`
+to hide them when using automatic registration. Use the dashboard's **Fast** button with a base model.
+If `@opencode/plugin` is unavailable
 or `CODEX_PROXY_NO_REGISTER=1` is set, merge `opencode.codex.json` into your config instead.
 
 **3. Use it.**

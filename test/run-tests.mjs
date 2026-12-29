@@ -309,6 +309,19 @@ await test("opencodeEffortFor maps Codex-only tiers to OpenCode-valid efforts", 
   }
 });
 
+await test("OpenCode defaults hide separate Fast aliases and keep base models available", () => {
+  const { providers } = JSON.parse(fs.readFileSync(path.join(ROOT, "opencode.codex.json"), "utf8"));
+  const aliases = providers.openai.models;
+  for (const id of ["gpt-5.6-luna", "gpt-6-astra", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol",
+    "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]) {
+    assert.equal(aliases[`${id}-fast`]?.disabled, true, id);
+    assert.equal(aliases[id], undefined);
+    assert.equal(T.isDefaultDisabledModel(`${id}-fast`), true);
+  }
+  assert.equal(T.isDefaultDisabledModel("alias", [], "GPT-6.3 Astra Fast"), true);
+  assert.equal(T.isDefaultDisabledModel("gpt-6.3-astra", [], "GPT-6.3 Astra"), false);
+});
+
 await test("estimateCost: per-model pricing, cache discount and >272k tier", () => {
   const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps;
   assert.ok(near(T.estimateCost("gpt-5.6-luna", { input: 100_000, output: 1_000_000, cached: 0 }), 0.02 + 1.2));
