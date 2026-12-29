@@ -24,8 +24,9 @@ function header(env, view, v) {
     : "Tokens sent and received in this window. The proxy reports no plan quota yet.";
   // With a quota percentage the ring leads, like Prism's plan-quota header;
   // without one the token count leads and the request count takes its slot.
-  const headline = hasPct ? fmt.fmtPct(Math.min(100, hero.pct)) : `${fmt.fmtTokens(total)} tokens`;
-  const second = hasPct ? `${fmt.fmtTokens(total)} tokens` : `${requests} request${requests === 1 ? "" : "s"}`;
+  const tokens = `${fmt.fmtTokens(total)} T`;
+  const headline = hasPct ? fmt.fmtPct(Math.min(100, hero.pct)) : tokens;
+  const second = hasPct ? tokens : `${requests} request${requests === 1 ? "" : "s"}`;
   const left = ui.row({ align: "center", gap: 0, shrink: true, minW: 0, help: heroHelp }, compact([
     hasPct && ui.progressCircle({ appearance: "indicator", size: 16, strokeWidth: 2, percentage: Math.max(0, Math.min(100, hero.pct)), overlay: "surface-press" }),
     hasPct && gap(7),
@@ -37,7 +38,7 @@ function header(env, view, v) {
     gap(7),
     inlineDot(),
     gap(7),
-    ui.text(`Cache hit ${fmt.fmtPct2(v.totals.cachedPct)}`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
+    ui.text(`Cache ${fmt.fmtPct2(v.totals.cachedPct)}`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
     gap(7),
     inlineDot(),
     gap(7),

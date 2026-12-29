@@ -1888,6 +1888,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(renderedMixed.includes("Accounts, active: acc4") && renderedMixed.includes("3 of 5 accounts"));
     assert.ok(!renderedMixed.includes('"quota-unavailable"'));
     assert.ok(rendered.includes("~1.23$") && !rendered.includes(" est."), "compact estimated costs");
+    assert.ok(rendered.includes('"30k T"') && rendered.includes('"Cache 80%"'), "compact header labels");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
     const promoEnv = envFor({ statusReport: { ...status, fastMode: false, fastModels: ["gpt-6.3-astra"], fastPromoUntil: new Date(2027, 0, 1).getTime() } }, true);
     let promoClick;
@@ -1911,6 +1912,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"account-logout-acc-1"'), "Logout button per account");
     const renderedU = JSON.stringify(panel.render(envFor({ statusReport: unconfirmedStatus }, true), view, { width: 440, active: true }));
     assert.ok(renderedU.includes('"quota-unavailable"') && renderedU.includes("Usage not visible due to missing Codex auth"), "unconfirmed quota message");
+    assert.ok(renderedU.includes('"30k T"') && renderedU.includes('"Cache 80%"'), "compact header without quota");
     assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("Codex login"), "Codex login button for unconfirmed account");
     assert.ok(renderedU.includes("local 12k 5h") && renderedU.includes("50k 7d"), "local usage shown for unconfirmed account");
     assert.ok(renderedU.includes("carol@example.com"), "hover help shows the full email");
