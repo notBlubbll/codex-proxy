@@ -31,6 +31,8 @@ function fmtPct(value) {
   const n = num(value);
   if (n <= 0) return "0%";
   if (n < 0.1) return "<0.1%";
+  if (n < 1) return `${trim(n.toFixed(1))}%`;
+  if (n > 99 && n < 100) return n >= 99.95 ? ">99.9%" : `${n.toFixed(1)}%`;
   return `${Math.round(Math.min(100, n))}%`;
 }
 

@@ -10,18 +10,12 @@ const TIME_MODES = [
   ["cost", "Cost"],
 ];
 
-function focusMatches(focus, id, bigIds) {
-  if (!focus) return true;
-  return focus === "__other" ? !bigIds.has(id) : focus === id;
-}
-
 // ---------------------------------------------------------------------------
 // Tile map
 // ---------------------------------------------------------------------------
 function buildTiles(env, view, pal, v, innerW) {
   const state = env.state;
   const focus = state.selected || state.focus;
-  const bigIds = new Set(v.tileItems.map((t) => t.id).filter((id) => id !== "__other"));
   const trayPad = 3;
   const mapW = Math.max(196, innerW - trayPad * 2 - 1);
   const count = v.tileItems.length;
@@ -45,7 +39,7 @@ function buildTiles(env, view, pal, v, innerW) {
 
   function tile(item, hx, hy, hw) {
     const cat = pal.family(item.family);
-    const lit = focusMatches(focus, item.id, bigIds);
+    const lit = !focus || focus === item.id;
     const pinned = state.selected === item.id;
     const pctText = fmt.fmtPct(item.share * 100);
     const tokText = fmt.fmtTokens(item.value);
@@ -158,8 +152,9 @@ function buildStrip(env, view, pal, v, innerW) {
     const padBottom = 1;
     const innerH = chartH - padTop - padBottom;
     const focus = state.selected || state.focus;
+    const family = focus && fmt.familyOf(focus);
     const bars = bins.list.map((bin, i) => {
-      const lit = !focus || focus === bin.family || focus === "__other" && bin.family === "other";
+      const lit = !focus || family === bin.family;
       const peak = bin.h >= 1;
       if (bin.value <= 0) return ui.box({ key: `tb-${i}`, grow: 1, minW: 1, h: 1, fill: "surface-3" });
       return barCell(`tb-${i}`, Math.max(3, Math.round(bin.h * innerH)), lit && peak ? "surface-inverse" : pal.family(bin.family).dotHex, lit ? (peak ? 0.96 : 0.8) : 0.3);
@@ -179,4 +174,4 @@ function buildStrip(env, view, pal, v, innerW) {
   return ui.col({ key: "sec-time", w: "full", gap: 4 }, [header, card]);
 }
 
-module.exports = { buildTiles, buildStrip, focusMatches };
+module.exports = { buildTiles, buildStrip };

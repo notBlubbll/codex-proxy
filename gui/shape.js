@@ -247,20 +247,10 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
   rows.sort((a, b) => b.tokens - a.tokens || (a.id < b.id ? -1 : 1));
   for (const r of rows) r.share = sum > 0 ? r.tokens / sum : 0;
 
-  const rail = rows.filter((r) => r.share >= 0.0025).map((r) => ({ id: r.id, family: r.family, value: r.tokens, share: r.share }));
-
-  // Keep tiny shares in the ledger. Only give their combined total a tile
-  // when it meets the same threshold as a named model.
-  const tileItems = [];
-  let rest = 0;
-  const minShare = 0.018;
-  for (const r of rows) {
-    if (r.share >= minShare || (rows.length === 2 && r.tokens > 0)) tileItems.push({ id: r.id, label: r.name, family: r.family, value: r.tokens, share: r.share });
-    else rest += r.tokens;
-  }
-  if (rest > 0 && rest / sum >= minShare) {
-    tileItems.push({ id: "__other", label: "Other models", family: "other", value: rest, share: rest / sum });
-  }
+  // Equal-width tiles can show even a single token without hiding the label.
+  const tileItems = rows.filter(r => r.tokens > 0).map(r => ({
+    id: r.id, label: r.name, family: r.family, value: r.tokens, share: r.share,
+  }));
 
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);
@@ -271,7 +261,7 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
     now: num(now),
     totals,
     hero: heroOf(totals, quotaBlocks),
-    rail,
+    rail: tileItems,
     tileItems,
     rows,
     bins,

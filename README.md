@@ -40,7 +40,7 @@ Each bar averages the accounts with a reading for that window, including cooling
 
 <img src="docs/images/tokens-by-model.png" width="523" alt="Two equal-width tiles: GPT-6.3 Astra at 75% and GPT-6.3 Astra Fast at 24%">
 
-Tiles split each row evenly so you can read the names and counts side by side. The percentage shows each model's share of all tokens. Hover to highlight a model or click to open its details. Smaller contributors appear in the model list below.
+Every model with token usage gets a tile, even below 1%. Tiles split each row evenly, and the percentage shows each model's share of all tokens. Hover to highlight a model or click to open its details.
 
 ### Activity over time
 

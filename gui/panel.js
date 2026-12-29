@@ -7,7 +7,6 @@ const palette = require("./palette");
 const { buildView } = require("./shape");
 const fmt = require("./format");
 const charts = require("./charts");
-const { focusMatches } = charts;
 const ledger = require("./ledger");
 const { LINE, MICRO, compact, gap, inlineDot, modeBtn, sectionHeader, statusCard } = require("./shared");
 
@@ -60,10 +59,9 @@ function rail(env, pal, v) {
   const state = env.state;
   if (v.rail.length === 0) return ui.box({ key: "codex-rail", w: "full", h: 4, radius: 1.5, fill: "surface-2", shrink: false });
   const focus = state.selected || state.focus;
-  const bigIds = new Set(v.tileItems.map((t) => t.id).filter((id) => id !== "__other"));
   const segs = v.rail.map((seg, i) => {
     const cat = pal.family(seg.family);
-    const lit = focusMatches(focus, seg.id, bigIds);
+    const lit = !focus || focus === seg.id;
     return ui.box({
       key: `rs-${i}`,
       grow: seg.value,

@@ -5,7 +5,6 @@
 const ui = require("@opencode/ui");
 const fmt = require("./format");
 const { LINE, LINE_MED, MICRO, TINY, FAMILY_ICON, compact, rText } = require("./shared");
-const { focusMatches } = require("./charts");
 
 const VISIBLE_ROWS = 6;
 
@@ -78,15 +77,15 @@ function buildModels(env, view, pal, v, innerW) {
   const state = env.state;
   const focus = state.selected || state.focus;
   const barW = barWidth(innerW);
-  const bigIds = new Set(v.tileItems.map((t) => t.id).filter((id) => id !== "__other"));
-  const visible = state.showAll ? v.rows : v.rows.slice(0, VISIBLE_ROWS);
+  const expanded = state.showAll || v.rows.slice(VISIBLE_ROWS).some(row => row.id === state.selected);
+  const visible = expanded ? v.rows : v.rows.slice(0, VISIBLE_ROWS);
   const rows = [];
 
   visible.forEach((row, index) => {
     const first = index === 0;
     const selected = state.selected === row.id;
     const last = index === visible.length - 1 && !selected;
-    const lit = focusMatches(focus, row.id, bigIds);
+    const lit = !focus || focus === row.id;
     const corners = first && last ? [5.5, 5.5, 5.5, 5.5] : first ? [5.5, 5.5, 0, 0] : last ? [0, 0, 5.5, 5.5] : undefined;
     const cat = pal.family(row.family);
     const fw = Math.round(Math.max(0, Math.min(1, row.share)) * barW);
@@ -124,7 +123,7 @@ function buildModels(env, view, pal, v, innerW) {
     if (selected) rows.push(details(env, view, row, index === visible.length - 1));
   });
 
-  if (!state.showAll && v.rows.length > VISIBLE_ROWS) {
+  if (!expanded && v.rows.length > VISIBLE_ROWS) {
     const label = `Show all ${v.rows.length} models`;
     rows.push(ui.row(
       { key: "rows-more", role: "button", label, w: "full", h: 24, px: 12, align: "center", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, onPress: view.Handler(() => { state.showAll = true; env.refresh(); }) },

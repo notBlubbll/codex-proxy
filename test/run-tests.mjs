@@ -1885,14 +1885,27 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       assert.deepEqual(sections[0].args[1].map(s => s.args[0].key), ["codex-head", "codex-rail", "quota-blocks"]);
     }
     assert.equal(versions.size, 2, "recompute spacing when only panel height changes");
+    const smallUsage = { windows: { "24h": { perModel: {
+      "gpt-6.3-astra": { input: 167000000 },
+      "gpt-5.6-luna-fast": { input: 402000 },
+      "gpt-5.6-luna": { output: 43000 },
+      "empty": { requests: 1 },
+    } } } };
+    const smallView = shape.buildView({ usage: smallUsage });
+    assert.deepEqual(smallView.tileItems.map(t => t.id), ["gpt-6.3-astra", "gpt-5.6-luna-fast", "gpt-5.6-luna"]);
+    assert.equal(smallView.tileItems.reduce((sum, t) => sum + t.value, 0), 167445000);
+    const smallPage = JSON.stringify(panel.render(envFor({ usage: smallUsage }, true), view, { width: 540, active: true }));
+    assert.ok(smallPage.includes('"tile-gpt-5.6-luna-fast"') && smallPage.includes('"tile-gpt-5.6-luna"'));
+    assert.match(smallPage, /402k tokens \(0\.2%\)/);
+    assert.match(smallPage, /43k tokens \(<0\.1%\)/);
+    assert.match(smallPage, /167M tokens \(99\.7%\)/);
     const pairUsage = { windows: { "24h": { perModel: {
       "gpt-6.3-astra": { input: 73000 },
-      "gpt-6.3-astra-fast": { input: 26000 },
-      "gpt-5.6-luna": { input: 1000 },
+      "gpt-6.3-astra-fast": { input: 27000 },
     } } } };
     const pairView = shape.buildView({ usage: pairUsage });
-    assert.deepEqual(pairView.tileItems.map(t => t.share), [0.73, 0.26]);
-    assert.equal(pairView.rows.length, 3);
+    assert.deepEqual(pairView.tileItems.map(t => t.share), [0.73, 0.27]);
+    assert.equal(pairView.rows.length, 2);
     for (const width of [320, 474, 770]) {
       const tiles = [];
       const tree = JSON.stringify(panel.render(envFor({ usage: pairUsage }, true), view, { width, active: true }), (_, node) => {
@@ -1910,7 +1923,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       assert.ok(Math.abs(tiles[0].w - tiles[1].w) <= 1);
       assert.equal(tiles[1].pin.left, tiles[0].w);
       assert.match(tiles[0].help, /73k tokens \(73%\)/);
-      assert.match(tiles[1].help, /26k tokens \(26%\)/);
+      assert.match(tiles[1].help, /27k tokens \(27%\)/);
       assert.ok(tree.includes("GPT-6.3 Astra Fast"));
     }
     for (const [count, width, expected] of [[1, 474, [1]], [3, 474, [3]], [4, 600, [4]], [5, 600, [3, 2]], [3, 320, [2, 1]]]) {
