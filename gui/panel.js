@@ -114,19 +114,29 @@ function body(env, view, pal, v, innerW, padX) {
   const promo = !!live.fastPromoUntil;
   const eligible = !promo || (live.accounts || []).some(a => /^(team|business)$/i.test(a.plan));
   const available = fast || (eligible && Array.isArray(live.fastModels) && live.fastModels.length > 0);
-  const confirm = !fast && !promo && state.confirmFastMode;
-  const label = state.savingFastMode ? "Fast: …" : fast ? "Fast: On" : confirm ? "Confirm Fast" : "Fast: Off";
+  const confirm = available && !fast && !promo && state.confirmFastMode;
+  const rates = "Fast uses 2× the included quota on GPT-6.3 and 6.2, and 2.5× on GPT-6.1 and 6.0. Credits cost 2× the Standard rate.";
+  const label = state.savingFastMode ? "Fast: …" : fast ? "Fast: On" : "Fast: Off";
   const fastBtn = ui.row({
     key: "fast-mode", label, h: 22, px: 8, center: true, radius: 4, fill: "surface-2",
     help: !eligible ? "The Standard-rate Fast promotion requires ChatGPT Business."
       : !available ? "No models currently advertise Fast mode."
       : promo ? "Business only: Fast uses Standard quota through Dec 31, 2026. Turns off at midnight local time."
-      : "Request faster responses across sessions on supported ChatGPT models. Fast can use more quota.",
+      : rates,
     ...(available && !state.savingFastMode ? {
       role: "button", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18,
       onPress: view.Handler(() => env.setFastMode(!fast, promo)),
     } : {}),
   }, [ui.text(label, { ...MICRO, color: !available ? "text-faint" : fast ? "status-success" : "text-chrome", noWrap: true })]);
+  const fastWarning = confirm && ui.col({ key: "fast-warning", w: "full", gap: 6, p: 8, radius: 4, fill: "surface-1" }, [
+    ui.text(`${rates} Enable Fast across all sessions?`, { ...MICRO, color: "status-warning", w: "full", wrap: true }),
+    ui.row({ gap: 8, align: "center" }, [
+      ui.row({ key: "fast-cancel", role: "button", label: "Cancel", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", onPress: view.Handler(() => env.cancelFastMode()) },
+        [ui.text("Cancel", { ...MICRO, color: "text-chrome", noWrap: true })]),
+      ui.row({ key: "fast-confirm", role: "button", label: "Enable Fast", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", onPress: view.Handler(() => env.setFastMode(true, false, true)) },
+        [ui.text("Enable Fast", { ...MICRO, color: "status-warning", noWrap: true })]),
+    ]),
+  ]);
   const addAccountBtn = ui.row(
     { key: "accounts-add", role: "button", label: "Add account", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: "Sign in with ChatGPT through OpenCode's Add OAuth flow to add another account", onPress: view.Handler(() => { if (env.addAccount) env.addAccount(); }) },
     [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
@@ -137,7 +147,7 @@ function body(env, view, pal, v, innerW, padX) {
       fastBtn,
       addAccountBtn,
     ]))),
-    ...(confirm ? [ui.text("Fast uses more quota. Press Confirm Fast to enable it across sessions.", { ...MICRO, color: "status-warning", wrap: true })] : []),
+    ...(fastWarning ? [fastWarning] : []),
     ledger.buildAccounts(env, view, pal, v, innerW),
   ]));
   return page(parts);

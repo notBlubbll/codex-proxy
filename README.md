@@ -305,7 +305,9 @@ bottom:
   Fast models still work with the button off. During the [ChatGPT Business promotion](https://developers.openai.com/codex/pricing/),
   the button applies only to Business accounts at the Standard usage rate. It turns off automatically
   at midnight going into January 1, 2027 (proxy host's local time). After that, enabling Fast
-  requires a second click to confirm higher quota usage across plans. Dollar estimates use base model rates.
+  shows a warning with **Cancel** and **Enable Fast**. Fast uses 2× the included quota on GPT-6.3
+  and 6.2, and 2.5× on GPT-6.1 and 6.0. Credits cost 2× the Standard rate for these models.
+  Dollar estimates use base model rates.
 - **Accounts** — the last section of the tab. Each identity row shows a neutral label
   (`acc1`, `acc2`, … — the email is hidden and only
   appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars (or

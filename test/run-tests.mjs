@@ -1906,10 +1906,12 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const init = req(path.join(guiDir, "init.js"));
     let panelDef, offline = false, finish;
     let fastMode = false;
+    const fastChanges = [];
     const server = { RpcAsync: async (_, name, input) => {
       if (offline) throw new Error("temporarily unavailable");
       if (name === "status") return { ok: true, json: { output: { ...status, fastMode, fastModels: ["gpt-6.3-astra"] } } };
       if (name === "setFastMode") {
+        fastChanges.push(input);
         fastMode = input.enabled;
         return { ok: true, json: { output: { ok: true, fastMode } } };
       }
@@ -1930,20 +1932,28 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         assert.ok(page.includes('"account-cooling-acc-2"') && page.includes("100%"));
         assert.equal(page.includes("Showing last available data"), offline);
         if (!offline) {
-          const button = () => {
+          const button = (key = "fast-mode") => {
             let props;
             JSON.stringify(panelDef.render(view, { width: 320, active: true }), (_, node) => {
-              if (node?.key === "fast-mode") props = node;
+              if (node?.key === key) props = node;
               return node;
             });
             return props;
           };
-          assert.match(button().help, /more quota/);
+          assert.match(button().help, /2×.*2\.5×/);
           assert.equal(button().label, "Fast: Off");
           await button().onPress();
-          assert.equal(button().label, "Confirm Fast");
-          assert.equal(fastMode, false);
+          const warning = JSON.stringify(panelDef.render(view, { width: 320, active: true }));
+          assert.match(warning, /2× the included quota.*2\.5×.*Enable Fast across all sessions\?/);
           await button().onPress();
+          const staleConfirm = button("fast-confirm");
+          await button("fast-cancel").onPress();
+          assert.equal(button("fast-confirm"), undefined);
+          await staleConfirm.onPress();
+          assert.deepEqual(fastChanges, []);
+          await button().onPress();
+          await button("fast-confirm").onPress();
+          assert.deepEqual(fastChanges, [{ enabled: true, allowExtraUsage: true }]);
           assert.equal(fastMode, true);
           assert.equal(button().label, "Fast: On");
           await button().onPress();

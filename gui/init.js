@@ -141,14 +141,19 @@ module.exports = plugin.defineWindow((ctx) => {
   }
   env.reload = () => spawn(() => refresh(true));
 
-  env.setFastMode = (enabled, promo) => spawn(async () => {
+  env.cancelFastMode = () => {
+    state.confirmFastMode = false;
+    bump();
+  };
+  env.setFastMode = (enabled, promo, confirmed = false) => spawn(async () => {
     if (state.savingFastMode || state.closed) return;
-    if (enabled && !promo && !state.confirmFastMode) {
+    if (confirmed && !state.confirmFastMode) return;
+    if (enabled && !promo && !confirmed) {
       state.confirmFastMode = true;
       bump();
       return;
     }
-    const allowExtraUsage = enabled && !promo && state.confirmFastMode;
+    const allowExtraUsage = enabled && !promo && confirmed;
     state.confirmFastMode = false;
     state.savingFastMode = true;
     bump();
