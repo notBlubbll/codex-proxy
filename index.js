@@ -231,19 +231,26 @@ function pushRecentError(rec) {
 // State file (pins + session activity)
 // ---------------------------------------------------------------------------
 
+function readStateFile() {
+  try { return safeParseJson(fs.readFileSync(STATE_FILE, "utf8")); } catch { return null; }
+}
+
+function loadSavedQuotas(quotas) {
+  if (!isPlainObject(quotas)) return;
+  for (const [email, q] of Object.entries(quotas)) {
+    if (!isPlainObject(q)) continue;
+    const key = email.toLowerCase();
+    // Another location may have observed a limit since the last disk write.
+    if (!quotaByEmail[key] || q.updatedAt > quotaByEmail[key].updatedAt) quotaByEmail[key] = q;
+  }
+}
+
 function loadState() {
-  const j = safeParseJson((() => { try { return fs.readFileSync(STATE_FILE, "utf8"); } catch { return null; } })());
+  const j = readStateFile();
   if (!j) return;
   const now = Date.now();
   if (typeof j.activeAccount === "string" && j.activeAccount) activeAccount.id = j.activeAccount;
-  if (isPlainObject(j.quotas)) {
-    for (const [email, q] of Object.entries(j.quotas)) {
-      if (!isPlainObject(q)) continue;
-      const key = email.toLowerCase();
-      // Another location may have observed a limit since the last disk write.
-      if (!quotaByEmail[key] || q.updatedAt > quotaByEmail[key].updatedAt) quotaByEmail[key] = q;
-    }
-  }
+  loadSavedQuotas(j.quotas);
   if (isPlainObject(j.pins)) {
     for (const [sid, p] of Object.entries(j.pins)) {
       if (typeof sid !== "string") continue;
@@ -3862,7 +3869,14 @@ async function handleRequest(req, res) {
     if (typeof j.active === "string") return sendJson(res, 200, await setActiveAccount(j.active));
     if (typeof j.switch === "string") return sendJson(res, 200, j.switch === "next" ? await rotateActiveAccount("api") : await setActiveAccount(j.switch));
     if (j.switch === true || j.next === true) return sendJson(res, 200, await rotateActiveAccount("api"));
-    if (j.reload === true) { ensureAccountsFresh({ force: true }); await syncOpenCodeIdentities({ force: true }); return sendJson(res, 200, { ok: true, accounts: visibleAccounts().map(accountSummary) }); }
+    if (j.reload === true) {
+      // Reload newer cached windows alongside credentials, without replacing
+      // live session pins or changing the active account.
+      loadSavedQuotas(readStateFile()?.quotas);
+      ensureAccountsFresh({ force: true });
+      await syncOpenCodeIdentities({ force: true });
+      return sendJson(res, 200, { ok: true, accounts: visibleAccounts().map(accountSummary) });
+    }
     // Cache every currently loaded identity into the managed identities directory, so
     // logging into another ChatGPT account in Codex later never drops this one.
     if (j.capture === true) {

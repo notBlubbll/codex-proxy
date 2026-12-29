@@ -854,6 +854,17 @@ await test("it: missing, invalid and rolling zero polls preserve cached windows 
         await fetch(proxy.base + "/accounts", { method: "POST", body: JSON.stringify({ setActive: acc("available").id }) });
         await proxy.stop();
         proxy = await startProxy(mock.port, env);
+      } else {
+        const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+        const cached = saved.quotas["available@example.com"];
+        cached.secondaryUsedPercent = 32;
+        cached.updatedAt = Date.now();
+        saved.activeAccount = acc("offline").id;
+        fs.writeFileSync(file, JSON.stringify(saved));
+        const loaded = await (await fetch(proxy.base + "/accounts", { method: "POST", body: JSON.stringify({ reload: true }) })).json();
+        const active = loaded.accounts.find(a => a.active);
+        assert.equal(active.id, acc("available").id);
+        assert.equal(active.quota.secondaryUsedPercent, 32);
       }
     }
   } finally {
