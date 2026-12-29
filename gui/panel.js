@@ -8,7 +8,7 @@ const { buildView } = require("./shape");
 const fmt = require("./format");
 const charts = require("./charts");
 const ledger = require("./ledger");
-const { LINE, MICRO, compact, gap, inlineDot, modeBtn, sectionHeader, statusCard } = require("./shared");
+const { LINE, SUB, MICRO, compact, gap, inlineDot, modeBtn, sectionHeader, statusCard } = require("./shared");
 
 const WINDOWS = ["24u", "24h", "7d", "30d", "all"];
 
@@ -148,14 +148,19 @@ function body(env, view, pal, v, innerW, padX, viewportH) {
     { key: "accounts-add", role: "button", label: "Add account", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: "Sign in with ChatGPT through OpenCode's Add OAuth flow to add another account", onPress: view.Handler(() => { if (env.addAccount) env.addAccount(); }) },
     [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
   );
-  const title = v.activeAccount ? `Accounts, active: ${v.activeAccount}` : "Accounts";
+  const title = `Accounts (${v.accounts.length})${v.activeAccount ? ", active:" : ""}`;
   const actions = ui.row({ gap: 8, align: "center" }, compact([
-    innerW >= 390 && ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
     fastBtn,
     addAccountBtn,
   ]));
   parts.push(ui.col({ key: "sec-accounts", w: "full", gap: 4 }, [
-    sectionHeader("hdr-accounts", title, innerW >= 305 ? actions : null),
+    ui.row({ key: "hdr-accounts", w: "full", h: 20, align: "center", justify: "between" }, compact([
+      ui.row({ gap: 4, align: "center" }, compact([
+        ui.text(title, { ...SUB, color: "text-muted", noWrap: true }),
+        v.activeAccount && ui.text(v.activeAccount.replace(/^acc/, "#"), { ...SUB, weight: "bold", color: "text-chrome", noWrap: true }),
+      ])),
+      innerW >= 305 && actions,
+    ])),
     ...(innerW < 305 ? [actions] : []),
     ...(fastWarning ? [fastWarning] : []),
     ledger.buildAccounts(env, view, pal, v, innerW),

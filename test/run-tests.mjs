@@ -1961,9 +1961,10 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(iQuota > 0 && iTiles > iQuota, `quota blocks must sit above Tokens by model: quota=${iQuota} tiles=${iTiles}`);
     assert.ok(iModels > 0 && iErrors > iModels && iAccounts > iErrors, `section order models=${iModels} errors=${iErrors} accounts=${iAccounts}`);
     assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "both windows in the combined card");
-    assert.ok(rendered.includes("Accounts, active: acc1") && rendered.includes("2 accounts · next reset in"));
+    assert.ok(rendered.includes("Accounts (2), active:") && rendered.includes('"#1"') && rendered.includes("2 accounts · next reset in"));
+    assert.ok(rendered.includes('"weight":"bold"') && !rendered.includes("2 identities"));
     const renderedMixed = JSON.stringify(panel.render(envFor({ statusReport: mixed }, true), view, { width: 320, active: true }));
-    assert.ok(renderedMixed.includes("Accounts, active: acc4") && renderedMixed.includes("3 of 5 accounts"));
+    assert.ok(renderedMixed.includes("Accounts (5), active:") && renderedMixed.includes('"#4"') && renderedMixed.includes("3 of 5 accounts"));
     assert.ok(!renderedMixed.includes('"quota-unavailable"'));
     assert.ok(rendered.includes("~1.23$") && !rendered.includes(" est."), "compact estimated costs");
     assert.ok(rendered.includes('"30k\u2009𝐓"') && rendered.includes('"80%\u2009ℂ"'), "compact header labels");

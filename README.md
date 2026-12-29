@@ -64,7 +64,7 @@ Expand a row to see request count, cached input, reasoning tokens, latency and e
 
 <img src="docs/images/accounts.png" width="463" alt="Six accounts with acc3, acc4 and acc5 cooling and acc6 active">
 
-The heading shows the active account, here **Accounts, active: acc6**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
+The heading shows the account count and active number: Accounts (6), active: **#6**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
 
 ## More information
 
