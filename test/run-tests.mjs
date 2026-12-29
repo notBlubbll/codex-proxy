@@ -1869,6 +1869,22 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       refresh() {}, reload() {}, onRender() {},
     });
     const view = { Memo: (_k, _ver, fn) => fn(), Handler: (fn) => fn };
+    const versions = new Set();
+    const resizeView = { ...view, Memo: (_, version, build) => { versions.add(version); return build(); } };
+    const resizeEnv = envFor({ statusReport: { ...status, recentErrors: [] } }, true);
+    for (const height of [950, 410]) {
+      const tab = panel.render(resizeEnv, resizeView, { width: 540, height, active: true });
+      const scroll = tab.args[1][0];
+      assert.equal(scroll.args[0].scrollY, true);
+      const [body, sections] = scroll.args[1][0].args;
+      assert.equal(body.minH, height - tab.args[0].pt);
+      assert.equal(body.shrink, false);
+      assert.equal(body.justify, "between");
+      assert.equal(body.gap, 9);
+      assert.deepEqual(sections.map(s => s.args[0].key), ["sec-overview", "sec-tiles", "sec-time", "sec-models", "sec-accounts"]);
+      assert.deepEqual(sections[0].args[1].map(s => s.args[0].key), ["codex-head", "codex-rail", "quota-blocks"]);
+    }
+    assert.equal(versions.size, 2, "recompute spacing when only panel height changes");
     const pairUsage = { windows: { "24h": { perModel: {
       "gpt-6.3-astra": { input: 73000 },
       "gpt-6.3-astra-fast": { input: 26000 },

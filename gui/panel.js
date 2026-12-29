@@ -79,9 +79,16 @@ function rail(env, pal, v) {
   ]);
 }
 
-function body(env, view, pal, v, innerW, padX) {
+const TAB_TOP = 6;
+const SECTION_GAP = 9;
+
+function body(env, view, pal, v, innerW, padX, viewportH) {
   const state = env.state;
-  const page = (parts) => ui.col({ key: "codex-body", w: "full", px: padX, pt: 10, pb: 18, gap: 9 }, parts);
+  // Fill short pages, but keep the natural content height for scrolling.
+  const page = (parts) => ui.col({
+    key: "codex-body", w: "full", minH: viewportH, grow: 1, shrink: false,
+    px: padX, pt: 10, pb: 10, gap: SECTION_GAP, justify: "between",
+  }, parts);
 
   if (state.status === "error" || state.status === "loading") {
     const failed = state.status === "error";
@@ -92,11 +99,11 @@ function body(env, view, pal, v, innerW, padX) {
   }
 
   const total = v.totals.input + v.totals.output;
-  const parts = [header(env, view, v), rail(env, pal, v)];
-  if (state.error) parts.push(ui.text(state.error, { ...MICRO, color: "text-muted", wrap: true }));
-  // 5-hour and weekly quota usage blocks sit at the top, right above "Tokens by model".
+  const overview = [header(env, view, v), rail(env, pal, v)];
+  if (state.error) overview.push(ui.text(state.error, { ...MICRO, color: "text-muted", wrap: true }));
   const quotaBlocks = ledger.buildQuotaBlocks(env, view, pal, v, innerW);
-  if (quotaBlocks) parts.push(quotaBlocks);
+  if (quotaBlocks) overview.push(quotaBlocks);
+  const parts = [ui.col({ key: "sec-overview", w: "full", gap: SECTION_GAP }, overview)];
   if (v.rows.length === 0) {
     parts.push(statusCard(view, "codex-empty", "No requests in this window", "Usage appears here as soon as a request goes through the proxy.", null));
   } else {
@@ -163,6 +170,7 @@ function render(env, view, props) {
   if (env.onRender) env.onRender(props || {});
 
   const width = (props && props.width) || 440;
+  const viewportH = Math.max(0, Math.floor((props && props.height) || 0) - TAB_TOP);
   const padX = width < 380 ? 14 : 20;
   const innerW = Math.max(210, Math.floor(width - padX * 2));
   const pal = palette.resolve(env.Theme);
@@ -180,9 +188,9 @@ function render(env, view, props) {
     now: state.updated,
   }) : null;
 
-  const version = [state.status, state.rev, pal.key, innerW, win, state.timeMode, state.selected || "", state.focus || "", state.showAll ? 1 : 0].join(":");
-  const content = view.Memo("codex-content", version, () => (v ? body(env, view, pal, v, innerW, padX) : body(env, view, pal, null, innerW, padX)));
-  return ui.col({ key: "codex-tab", w: "full", h: "full", pt: 6 }, [
+  const version = [state.status, state.rev, pal.key, innerW, viewportH, win, state.timeMode, state.selected || "", state.focus || "", state.showAll ? 1 : 0].join(":");
+  const content = view.Memo("codex-content", version, () => body(env, view, pal, v, innerW, padX, viewportH));
+  return ui.col({ key: "codex-tab", w: "full", h: "full", pt: TAB_TOP }, [
     ui.col({ key: "codex-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [content]),
   ]);
 }
