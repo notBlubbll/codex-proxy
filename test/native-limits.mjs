@@ -105,6 +105,18 @@ try {
   assert.equal((await retry("last", limit, 3)).retry, false);
   assert.equal(account("e").cooling, true);
   assert.deepEqual(activations, ["c", "d", "e", "e"]);
+
+  // Simulate a hot upgrade from the poller that overwrote a real cooldown.
+  const a = globalThis.__codexProxyAccounts.get("oc-a");
+  Object.assign(a.quota, { primaryUsedPercent: 0, primaryResetAt: reset + 3600_000, updatedAt: Date.now() });
+  const b = globalThis.__codexProxyAccounts.get("oc-b");
+  Object.assign(b, { cooldownUntil: reset, cooldownReason: "rate_limit_exceeded" });
+  Object.assign(b.quota, { primaryUsedPercent: 0, secondaryUsedPercent: 0, updatedAt: Date.now() });
+  const unload = await plugin.setup({});
+  assert.equal(account("a").quota.primaryUsedPercent, 100);
+  assert.equal(account("a").quota.primaryResetAt, reset);
+  assert.equal(account("b").quota.primaryUsedPercent, 0, "a transient throttle is not a plan limit");
+  await unload();
 } finally {
   await dispose();
   globalThis.__codexProxyServer?.__codexShutdown();

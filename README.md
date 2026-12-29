@@ -252,8 +252,9 @@ Every identity in the pool is used as follows:
   window 100% (even if `wham/usage` still says 99%). The proxy saves the reset time with the
   percentage, including weekly resets up to seven days away. If neither the error nor the cached
   window supplies a reset, it uses a five-minute cooldown. The dashboard shows **cooling** with a countdown
-  when the reset time is known. Routing and manual activation skip cooling accounts until all reached
-  windows reset. Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
+  when the reset time is known. **Set active** stays visible but disabled while cooling.
+  Routing and manual activation skip cooling accounts until all reached windows reset.
+  Manual switch: `POST /switch` or `POST /accounts {"switch": true}` (next with quota) /
   `{"switch":"<account-id>"}` (specific account); `POST /accounts {"exhaust":"<account-id>"}` marks
   one as reached.
 - **Native OpenAI sessions in OpenCode V2.** These requests bypass the local proxy.
@@ -303,6 +304,10 @@ bottom:
   repins live sessions to it, and activates the matching
   OpenCode credential when it is an OpenCode OAuth identity. The top usage blocks and header ring
   follow the active account.
+- **Cached quota** — the proxy saves each window's last valid reading and reset time across
+  reloads. Missing readings and placeholder zeros cannot clear an unexpired window. After its
+  reset, a new 0% reading is accepted. If the dashboard loses contact with the proxy, it keeps
+  the last available data on screen and shows a refresh warning.
 
 Desktop asks for confirmation the first time it loads a plugin's GUI part; accept it to see the
 **Codex** tab.

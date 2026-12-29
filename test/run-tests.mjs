@@ -427,6 +427,7 @@ function startMock() {
   const state = {
     requests: [],
     tokenRequests: [],
+    quotaHandler: null,
     handler: null, // (body, headers, res, reqInfo) => void|Promise
     tokenHandler: null, // (form, res) => void
     modelRequests: 0,
@@ -436,6 +437,7 @@ function startMock() {
     for await (const c of req) chunks.push(c);
     const text = Buffer.concat(chunks).toString("utf8");
     const headers = req.headers;
+    if (req.url === "/wham/usage" && state.quotaHandler) return state.quotaHandler(headers, res);
     if (req.url.startsWith("/backend-api/codex/responses")) {
       let body = null;
       try { body = JSON.parse(text); } catch {}
@@ -765,6 +767,9 @@ await test("it: streamed quota updates preserve other windows and ignore unrelat
   mock.state.handler = (_body, _headers, res) => {
     res.writeHead(200, { "content-type": "text/event-stream", "x-codex-secondary-used-percent": "18" });
     res.write(sseBlock("codex.rate_limits", { rate_limits: { primary: { used_percent: 99, reset_at: reset, window_minutes: 300 } } }));
+    res.write(sseBlock("codex.rate_limits", { rate_limits: {
+      primary: { used_percent: 0, reset_at: reset + 3600 }, secondary: { used_percent: 0, reset_after_seconds: 604800 },
+    } }));
     res.write(sseBlock("codex.rate_limits", { metered_limit_name: "codex_code_review", rate_limits: { primary: { used_percent: 2 } } }));
     res.write(sseBlock("codex.rate_limits", { rate_limits: { secondary: { used_percent: "bad" } } }));
     res.end(blocks.join(""));
@@ -788,6 +793,73 @@ await test("it: streamed quota updates preserve other windows and ignore unrelat
   } finally {
     await proxy.stop();
     mock.server.close();
+  }
+});
+
+await test("it: missing, invalid and rolling zero polls preserve cached windows until their own reset", async () => {
+  const mock = await startMock();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-quota-"));
+  const file = path.join(dir, "cache.json");
+  const now = Date.now(), soon = now + 9000_000, later = now + 2 * 86400_000;
+  const quotas = {};
+  const fixtures = [
+    ["cool", 100, soon, 15, later],
+    ["weekly", 36, soon, 99, later],
+    ["available", 63, soon, 28, later],
+    ["reset", 100, now - 1000, 15, later],
+    ["partial", 44, soon, 10, later],
+    ["offline", 72, soon, 34, later],
+    ["fallback", 99, null, 33, later],
+  ];
+  const files = fixtures.map(([id, primaryUsedPercent, primaryResetAt, secondaryUsedPercent, secondaryResetAt]) => {
+    const email = `${id}@example.com`;
+    quotas[email] = { primaryUsedPercent, primaryResetAt, secondaryUsedPercent, secondaryResetAt, updatedAt: now - 600_000 };
+    const auth = path.join(dir, `${id}.json`);
+    fs.writeFileSync(auth, JSON.stringify(codexAuthFile({ email, accountId: id })));
+    return auth;
+  });
+  fs.writeFileSync(file, JSON.stringify({ quotas }));
+  const polled = new Set();
+  mock.state.quotaHandler = (headers, res) => {
+    const id = headers["chatgpt-account-id"];
+    polled.add(id);
+    res.writeHead(id === "offline" ? 503 : 200, { "content-type": "application/json" });
+    const rate_limit = {
+      primary_window: { used_percent: 0, reset_after_seconds: 18000, limit_window_seconds: 18000 },
+      secondary_window: { used_percent: 0, reset_after_seconds: 604800, limit_window_seconds: 604800 },
+    };
+    if (id === "partial" || id === "fallback") {
+      rate_limit.primary_window.used_percent = " ";
+      rate_limit.secondary_window.used_percent = 41;
+    }
+    res.end(JSON.stringify({ rate_limit }));
+  };
+  const env = { CODEX_PROXY_STATE: file, CODEX_PROXY_AUTH_FILES: files.join(",") };
+  let proxy = await startProxy(mock.port, { ...env, CODEX_PROXY_USAGE_URL: `http://127.0.0.1:${mock.port}/wham/usage` });
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      const { accounts } = await (await fetch(proxy.base + "/accounts")).json();
+      const acc = id => accounts.find(a => a.source === `${id}.json`);
+      assert.equal(polled.size, fixtures.length);
+      assert.equal(acc("cool").cooldownUntil, soon);
+      assert.equal(acc("weekly").cooldownUntil, later);
+      for (const [id, p, , w] of fixtures) {
+        const a = acc(id);
+        assert.equal(a.quota.primaryUsedPercent, id === "reset" ? 0 : p, id);
+        assert.equal(a.quota.secondaryUsedPercent, ["partial", "fallback"].includes(id) ? 41 : w, id);
+        assert.equal(a.cooling, ["cool", "weekly"].includes(id), id);
+      }
+      if (!pass) {
+        // Force a normal state flush, then restart without a quota source.
+        await fetch(proxy.base + "/accounts", { method: "POST", body: JSON.stringify({ setActive: acc("available").id }) });
+        await proxy.stop();
+        proxy = await startProxy(mock.port, env);
+      }
+    }
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1603,7 +1675,7 @@ await test("it: usage limit auto-switches active account + switch API", async ()
   }
 });
 
-await test("gui: Codex dashboard modules render with the proxy payload shapes", () => {
+await test("gui: Codex dashboard modules render with the proxy payload shapes", async () => {
   // gui/*.js are plain CommonJS loaded by Desktop as-is; the package itself is
   // "type": "module", so copy them to a temp dir without a package.json to require them.
   const guiSrc = path.join(ROOT, "gui");
@@ -1739,6 +1811,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
     assert.ok(rendered.includes('"account-active-acc-1"'), "active badge");
     assert.match(rendered, /cooling \d/, "cooling countdown");
+    assert.ok(rendered.includes('"account-cooling-acc-2"') && rendered.includes("Set active becomes available in"), "disabled Set active explains cooldown");
     assert.ok(!rendered.includes('"account-set-active-acc-2"'), "cooling account cannot be activated");
     const ready = { ...status, accounts: status.accounts.map((a) => ({ ...a, cooling: false, cooldownUntil: 0, quota: null })) };
     const renderedReady = JSON.stringify(panel.render(envFor({ statusReport: ready }, true), view, { width: 440, active: true }));
@@ -1757,7 +1830,31 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(renderedU.includes("business · oauth · unconfirmed"), "unconfirmed OpenCode account shows business · oauth");
     const confirmedOAuthStatus = { accounts: [{ id: "oc-2", label: "da…@example.com", email: "dave@example.com", fullLabel: "dave@example.com", plan: "team", source: "opencode oauth", sourceKind: "opencode-oauth", primary: false, cached: false, active: true, opencode: true, confirmed: true, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 10, secondaryUsedPercent: 20 }, localUsage: { tokens5h: 0, requests5h: 0, tokens7d: 0, requests7d: 0 } }], recentErrors: [] };
     const renderedOC = JSON.stringify(panel.render(envFor({ statusReport: confirmedOAuthStatus }, true), view, { width: 440, active: true }));
-    assert.ok(renderedOC.includes("business · oauth · idle"), "confirmed OpenCode account shows business · oauth · idle");
+    assert.ok(renderedOC.includes("business · oauth · active"), "active OAuth account is not labeled idle");
+    // A temporary RPC outage must not remove the last quota or account list.
+    const init = req(path.join(guiDir, "init.js"));
+    let panelDef, offline = false, finish;
+    const server = { RpcAsync: async (_, name) => {
+      if (offline) throw new Error("temporarily unavailable");
+      return { ok: true, json: { output: { status, usage, series }[name] } };
+    } };
+    init({
+      GetService: name => name === "Server" ? server : name === "Theme" ? envFor({}, true).Theme : null,
+      CreateSignal: () => ({ Fire: () => finish() }), BindHotState() {}, AddCommand() {},
+      AddPanel: def => { panelDef = def; },
+    });
+    try {
+      for (const failedRefresh of [false, true]) {
+        offline = failedRefresh;
+        const refreshed = new Promise(resolve => { finish = resolve; });
+        panelDef.render(view, { width: 440, active: true });
+        await refreshed;
+        const page = JSON.stringify(panelDef.render(view, { width: 440, active: true }));
+        assert.ok(page.includes('"account-cooling-acc-2"') && page.includes("100%"));
+        assert.equal(page.includes("Showing last available data"), offline);
+        panelDef.onClose();
+      }
+    } finally { panelDef.onClose(); }
     // email is hidden in the row title (acc1/acc2 shown); it only appears in hover help
     assert.ok(rendered.includes('"text","args":["acc1"') || rendered.includes('"acc1"'), "neutral acc label");
     assert.equal(v.accounts[0].active, true);

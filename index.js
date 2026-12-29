@@ -238,7 +238,10 @@ function loadState() {
   if (typeof j.activeAccount === "string" && j.activeAccount) activeAccount.id = j.activeAccount;
   if (isPlainObject(j.quotas)) {
     for (const [email, q] of Object.entries(j.quotas)) {
-      if (typeof email === "string" && isPlainObject(q)) quotaByEmail[email.toLowerCase()] = q;
+      if (!isPlainObject(q)) continue;
+      const key = email.toLowerCase();
+      // Another location may have observed a limit since the last disk write.
+      if (!quotaByEmail[key] || q.updatedAt > quotaByEmail[key].updatedAt) quotaByEmail[key] = q;
     }
   }
   if (isPlainObject(j.pins)) {
@@ -1464,24 +1467,67 @@ function epochMs(value) {
   return Number.isFinite(n) && n > 0 ? (n > 10_000_000_000 ? n : n * 1000) : 0;
 }
 
-// Headers, quota polls and stream events can arrive in any order. Merge only
-// the reported window and never lower a confirmed limit in that same window.
+// The OAuth and Codex logins for one email may each report only one window.
+// Keep them on the same snapshot so a partial poll can't erase the other one.
+function applySavedQuota(acc) {
+  if (!acc?.email) return;
+  const saved = quotaByEmail[acc.email.toLowerCase()];
+  if (saved && (!acc.quota || (saved.updatedAt || 0) >= (acc.quota.updatedAt || 0))) {
+    saved.updatedAt ||= Date.now();
+    if (saved.primaryUsedPercent != null) saved.primaryObservedAt ||= saved.updatedAt;
+    if (saved.secondaryUsedPercent != null) saved.secondaryObservedAt ||= saved.updatedAt;
+    acc.quota = saved;
+  }
+}
+
+function saveQuota(acc, now) {
+  acc.quota.updatedAt = now;
+  if (!acc.email) return;
+  const key = acc.email.toLowerCase();
+  quotaByEmail[key] = acc.quota;
+  for (const other of accounts.values()) {
+    if (other.email?.toLowerCase() === key) other.quota = acc.quota;
+  }
+  scheduleStateSave();
+}
+
+function windowReset(q, slot) {
+  const observed = q[`${slot}ObservedAt`] || q.updatedAt;
+  return Number(q[`${slot}ResetAt`]) || (observed ? Number(observed) + 5 * 60_000 : 0);
+}
+
+// Some quota polls report 0/0 with new, full-length windows on every poll.
+// A moved reset time alone doesn't invalidate an unexpired reading.
 function mergeQuotaWindow(acc, slot, pct, minutes, resetAt, now) {
+  if (pct != null && (!Number.isFinite(pct) || pct < 0 || pct > 100)) return false;
+  applySavedQuota(acc);
   const q = acc.quota || (acc.quota = {});
   const window = Math.abs(minutes - 10080) < 60 ? "secondary" : Math.abs(minutes - 300) < 5 ? "primary" : slot;
   const used = `${window}UsedPercent`;
   const reset = `${window}ResetAt`;
-  const saved = acc.email && quotaByEmail[acc.email.toLowerCase()];
+  const observed = `${window}ObservedAt`;
+  const previous = q[used];
+  const reached = previous >= 99 && windowReset(q, window) > now;
+  const duration = q[`${window}WindowMinutes`] || (window === "primary" ? 300 : 10080);
+  const unexpired = (q[reset] || q[observed] + duration * 60_000) > now;
+  const placeholder = pct === 0 && previous > 0 && previous < 99 && unexpired;
+  if ((reached && (pct == null || pct <= previous)) || placeholder) {
+    // A real reset can fill a gap, but a placeholder must never move a deadline.
+    if (!q[reset] && pct !== 0 && resetAt > now) {
+      q[reset] = resetAt;
+      return true;
+    }
+    return false;
+  }
+  if (pct == null && previous != null && q[reset]) return false;
   if (minutes > 0) q[`${window}WindowMinutes`] = minutes;
   if (pct != null) {
-    const sameWindow = (prev) => prev?.[used] >= 100 && prev[reset] > now &&
-      (!resetAt || Math.abs(prev[reset] - resetAt) <= 2000);
-    const reached = sameWindow(q) ? q : sameWindow(saved) ? saved : null;
-    q[used] = reached ? 100 : pct;
-    if (reached && !resetAt) resetAt = reached[reset];
+    q[used] = pct;
+    q[observed] = now;
     if (!resetAt && !(q[reset] > now)) delete q[reset];
   }
-  if (resetAt) q[reset] = resetAt;
+  if (resetAt && !(reached && q[reset] > now)) q[reset] = resetAt;
+  return true;
 }
 
 function captureQuota(acc, headers) {
@@ -1489,7 +1535,9 @@ function captureQuota(acc, headers) {
   const num = (name) => {
     const v = headers[name] ?? headers[name.toLowerCase()];
     if (v == null) return undefined;
-    const n = Number(Array.isArray(v) ? v[0] : v);
+    const raw = Array.isArray(v) ? v[0] : v;
+    if (raw == null || String(raw).trim() === "") return undefined;
+    const n = Number(raw);
     return Number.isFinite(n) ? n : undefined;
   };
   const now = Date.now();
@@ -1501,10 +1549,10 @@ function captureQuota(acc, headers) {
     const after = num(prefix + "reset-after-seconds");
     const resetAt = epochMs(num(prefix + "reset-at")) || (after > 0 ? now + after * 1000 : 0);
     if (pct == null && !minutes && !resetAt) continue;
-    mergeQuotaWindow(acc, slot, pct, minutes, resetAt, now);
-    changed = true;
+    if (mergeQuotaWindow(acc, slot, pct, minutes, resetAt, now)) changed = true;
   }
   if (!changed && !headers["x-codex-plan-type"] && !headers["x-codex-active-limit"] && headers["x-codex-credits-balance"] == null) return;
+  applySavedQuota(acc);
   const q = acc.quota || (acc.quota = {});
   const plan = headers["x-codex-plan-type"];
   if (plan) q.planType = String(Array.isArray(plan) ? plan[0] : plan);
@@ -1512,11 +1560,7 @@ function captureQuota(acc, headers) {
   if (activeLimit) q.activeLimit = String(Array.isArray(activeLimit) ? activeLimit[0] : activeLimit);
   const credits = num("x-codex-credits-balance");
   if (credits !== undefined) q.creditsBalance = credits;
-  q.updatedAt = now;
-  if (acc.email && changed) {
-    quotaByEmail[acc.email.toLowerCase()] = { ...q };
-    scheduleStateSave();
-  }
+  if (changed) saveQuota(acc, now);
 }
 
 function captureQuotaWindows(acc, limits, plan) {
@@ -1525,26 +1569,15 @@ function captureQuotaWindows(acc, limits, plan) {
   let changed = false;
   for (const slot of ["primary", "secondary"]) {
     const w = limits[slot] || limits[`${slot}_window`];
-    if (w?.used_percent == null || !Number.isFinite(Number(w.used_percent)) || w.used_percent < 0) continue;
+    if (!["number", "string"].includes(typeof w?.used_percent) || String(w.used_percent).trim() === "") continue;
     const minutes = Math.round(w.window_minutes ?? w.limit_window_seconds / 60);
     const resetAt = epochMs(w.reset_at) || (w.reset_after_seconds > 0 ? now + w.reset_after_seconds * 1000 : 0);
-    mergeQuotaWindow(acc, slot, Number(w.used_percent), minutes, resetAt, now);
-    changed = true;
+    if (mergeQuotaWindow(acc, slot, Number(w.used_percent), minutes, resetAt, now)) changed = true;
   }
   if (typeof plan === "string" && plan) acc.planType ||= plan;
   if (!changed) return;
   if (typeof plan === "string" && plan) acc.quota.planType = plan;
-  acc.quota.updatedAt = now;
-  if (acc.email) {
-    quotaByEmail[acc.email.toLowerCase()] = { ...acc.quota };
-    scheduleStateSave();
-  }
-}
-
-function applySavedQuota(acc) {
-  if (!acc || acc.quota || !acc.email) return;
-  const saved = quotaByEmail[String(acc.email).toLowerCase()];
-  if (saved) acc.quota = { ...saved, updatedAt: Number(saved.updatedAt) || Date.now() };
+  saveQuota(acc, now);
 }
 
 // Codex login accounts can read plan usage directly from ChatGPT's wham/usage
@@ -1776,9 +1809,8 @@ function quotaReachedResetAt(acc, now = Date.now()) {
   if (!q) return null;
   // A partial reading or an older saved limit may have no reset. Anchor the
   // fallback to its observation time so dashboard polls cannot extend it.
-  const fallback = q.updatedAt ? Number(q.updatedAt) + 5 * 60_000 : 0;
-  const primaryReset = Number(q.primaryResetAt) || fallback;
-  const weeklyReset = Number(q.secondaryResetAt) || fallback;
+  const primaryReset = windowReset(q, "primary");
+  const weeklyReset = windowReset(q, "secondary");
   const primary = quotaWindowExhausted(q.primaryUsedPercent, primaryReset, now);
   const weekly = quotaWindowExhausted(q.secondaryUsedPercent, weeklyReset, now);
   if (!primary && !weekly) return null;
@@ -1790,29 +1822,39 @@ function quotaExhausted(acc, now = Date.now()) {
   return quotaReachedResetAt(acc, now) !== null;
 }
 
+// On hot upgrade, an earlier poller may have replaced a plan limit with
+// zeros while the account still has the original cooldown in memory.
+function restorePlanCooldown(acc, now) {
+  const until = acc.cooldownUntil;
+  const reason = acc.cooldownReason || "";
+  if (!(until > now) || quotaExhausted(acc, now)) return;
+  if (reason !== "manual_exhaust" && reason !== "provider.chatgpt-limit" && !isQuotaLimitError({ code: reason })) return;
+  markQuotaReached(acc, reason, { cooldownUntil: until, restoring: true });
+}
+
 // A usage-limit error means the account really is out for the current window,
 // even if wham/usage still reports 99% (subscription sharing often fires at 99%).
 // Mark that window 100% and keep the account out of rotation until it resets.
 function markQuotaReached(acc, reason = "usage_limit_reached", result = {}) {
   if (!acc) return;
   const now = Date.now();
+  applySavedQuota(acc);
   const q = acc.quota || (acc.quota = {});
   const hint = result.cooldownUntil > now ? result.cooldownUntil : 0;
   const weekly = /week/i.test(`${reason} ${result.message || ""}`) ||
-    quotaWindowExhausted(q.secondaryUsedPercent, q.secondaryResetAt, now) ||
+    quotaWindowExhausted(q.secondaryUsedPercent, windowReset(q, "secondary"), now) ||
     (hint && Math.abs(hint - q.secondaryResetAt) < 2000) || hint > now + 5 * 3600_000 + 60_000;
   const slot = weekly ? "secondary" : "primary";
-  const cachedReset = Number(q[`${slot}ResetAt`]) || 0;
+  const cachedReset = result.restoring ? 0 : Number(q[`${slot}ResetAt`]) || 0;
   const resetAt = Math.max(hint, cachedReset > now ? cachedReset : 0) || now + 5 * 60_000;
   q[`${slot}UsedPercent`] = 100;
   // Persist the reset with the percentage so a reload cannot lock out an
   // account indefinitely when no quota snapshot was available before the 429.
   q[`${slot}ResetAt`] = resetAt;
-  q.updatedAt = now;
-  if (acc.email) quotaByEmail[String(acc.email).toLowerCase()] = { ...q };
+  q[`${slot}ObservedAt`] = now;
+  saveQuota(acc, now);
   acc.cooldownUntil = Math.max(Number(acc.cooldownUntil) || 0, resetAt);
   acc.cooldownReason = reason;
-  scheduleStateSave();
 }
 
 // Manual activation, rotation, and requests share the same eligibility check.
@@ -4161,13 +4203,17 @@ export default {
     loadUsage();
     refreshNativeUsage();
     ensureAccountsFresh({ force: true });
+    for (const acc of accounts.values()) restorePlanCooldown(acc, Date.now());
     const disposeLimits = await installNativeLimitHooks(ctx).catch((e) => {
       log(`native OpenAI retry hook registration failed: ${e?.message || e}`);
     });
     syncOpenCodeIdentities({ force: true }).catch((e) => log(`opencode identity sync failed: ${e?.message || e}`));
     startServer(port, "plugin").catch((e) => log(`startServer failed: ${e?.stack || e}`));
-    // Keep plan quota fresh (and auto-switch at 100%) even when no dashboard polls /status.
-    if (!globalThis.__codexProxyQuotaTimer) {
+    // Replace the previous module's poller on hot reload, or it can still
+    // overwrite the shared quota cache using the old merge rules.
+    if (!globalThis.__codexProxyQuotaTimer || globalThis.__codexProxyQuotaStamp !== CODE_STAMP) {
+      clearInterval(globalThis.__codexProxyQuotaTimer);
+      globalThis.__codexProxyQuotaStamp = CODE_STAMP;
       globalThis.__codexProxyQuotaTimer = setInterval(() => {
         refreshAllQuotas().catch((e) => log(`periodic quota refresh failed: ${e?.message || e}`));
       }, 30_000);

@@ -93,7 +93,7 @@ module.exports = plugin.defineWindow((ctx) => {
     if (state.closed) return;
     const attempt = ++state.attempt;
     state.inFlight = true;
-    const call = (method, input) => env.Server.RpcAsync("codex.panel", method, input);
+    const call = async (method, input) => env.Server.RpcAsync("codex.panel", method, input);
     const wantsSeries = force || !state.seriesMissing;
     const jobs = [call("usage", {}), call("status", {})];
     if (wantsSeries) jobs.push(call("series", { window: seriesWindowFor(state.win), bins: SERIES_BINS }));
@@ -116,14 +116,18 @@ module.exports = plugin.defineWindow((ctx) => {
     // failing refresh cannot make the timer re-ask for it every cycle.
     if (seriesCall) state.seriesMissing = !(seriesCall.ok && series && Array.isArray(series.bins));
 
-    if (!usageCall.ok || !report || typeof report !== "object" || !report.windows) {
+    const hasUsage = usageCall.ok && report && report.windows;
+    const hasStatus = liveCall.ok && live && Array.isArray(live.accounts);
+    if (hasStatus) state.statusReport = live;
+    if (hasUsage) state.usage = report;
+    if (!state.usage && !state.statusReport) {
       state.status = "error";
       state.error = `The proxy answered ${reasonOf(usageCall)}. Check that codex-proxy is running, then retry.`;
       bump();
       return;
     }
-    state.usage = report;
-    state.statusReport = liveCall.ok && live && typeof live === "object" ? live : null;
+    if (!state.usage) state.usage = { windows: {} };
+    state.error = !hasStatus || !hasUsage ? "Refresh failed. Showing last available data." : "";
     if (!state.seriesMissing) {
       state.series = series;
       state.seriesWindow = seriesWindowFor(state.win);
