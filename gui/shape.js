@@ -249,14 +249,18 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
 
   const rail = rows.filter((r) => r.share >= 0.0025).map((r) => ({ id: r.id, family: r.family, value: r.tokens, share: r.share }));
 
-  // Tiles: each model with at least a 1.8% share, the rest folded into one tile.
+  // Keep tiny shares in the ledger. Only give their combined total a tile
+  // when it meets the same threshold as a named model.
   const tileItems = [];
   let rest = 0;
+  const minShare = 0.018;
   for (const r of rows) {
-    if (r.share >= 0.018) tileItems.push({ id: r.id, label: r.name, family: r.family, value: r.tokens, share: r.share });
+    if (r.share >= minShare || (rows.length === 2 && r.tokens > 0)) tileItems.push({ id: r.id, label: r.name, family: r.family, value: r.tokens, share: r.share });
     else rest += r.tokens;
   }
-  if (rest > 0) tileItems.push({ id: "__other", label: "Other models", family: "other", value: rest, share: sum > 0 ? rest / sum : 0 });
+  if (rest > 0 && rest / sum >= minShare) {
+    tileItems.push({ id: "__other", label: "Other models", family: "other", value: rest, share: rest / sum });
+  }
 
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);

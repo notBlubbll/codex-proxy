@@ -1869,6 +1869,48 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       refresh() {}, reload() {}, onRender() {},
     });
     const view = { Memo: (_k, _ver, fn) => fn(), Handler: (fn) => fn };
+    const pairUsage = { windows: { "24h": { perModel: {
+      "gpt-6.3-astra": { input: 73000 },
+      "gpt-6.3-astra-fast": { input: 26000 },
+      "gpt-5.6-luna": { input: 1000 },
+    } } } };
+    const pairView = shape.buildView({ usage: pairUsage });
+    assert.deepEqual(pairView.tileItems.map(t => t.share), [0.73, 0.26]);
+    assert.equal(pairView.rows.length, 3);
+    for (const width of [320, 474, 770]) {
+      const tiles = [];
+      const tree = JSON.stringify(panel.render(envFor({ usage: pairUsage }, true), view, { width, active: true }), (_, node) => {
+        if (node?.kind === "box" && node.args[0].key?.startsWith("tile-")) tiles.push(node.args[0]);
+        if (node?.args?.[0]?.key === "codex-head") assert.equal(node.kind, width < 500 ? "col" : "row");
+        return node;
+      });
+      assert.equal(tiles.length, 2);
+      assert.ok(Math.abs(tiles[0].w - tiles[1].w) <= 1);
+      assert.equal(tiles[1].pin.left, tiles[0].w);
+      assert.match(tiles[0].help, /73k tokens \(73%\)/);
+      assert.match(tiles[1].help, /26k tokens \(26%\)/);
+      assert.ok(tree.includes("GPT-6.3 Astra Fast"));
+    }
+    for (const [count, width, expected] of [[1, 474, [1]], [3, 474, [3]], [4, 600, [4]], [5, 600, [3, 2]], [3, 320, [2, 1]]]) {
+      const perModel = Object.fromEntries(Array.from({ length: count }, (_, i) => [`model-${i}`, { input: 100 * (i + 1) }]));
+      const grid = panel.render(envFor({ usage: { windows: { "24h": { perModel } } } }, true), view, { width, active: true });
+      const rows = new Map();
+      let tray;
+      JSON.stringify(grid, (_, node) => {
+        if (node?.kind === "frame" && node.args[0].key === "codex-map") tray = node.args[0];
+        if (node?.kind === "box" && node.args[0].key?.startsWith("tile-")) {
+          const t = node.args[0];
+          if (!rows.has(t.pin.top)) rows.set(t.pin.top, []);
+          rows.get(t.pin.top).push(t.w);
+        }
+        return node;
+      });
+      assert.deepEqual([...rows.values()].map(row => row.length), expected);
+      for (const widths of rows.values()) {
+        assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
+        assert.equal(widths.reduce((sum, w) => sum + w, 0), tray.w);
+      }
+    }
     for (const width of [320, 440, 600]) {
       const out = panel.render(envFor({}, width !== 600), view, { width, active: true });
       assert.ok(out && out.kind === "col");

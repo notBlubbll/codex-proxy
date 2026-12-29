@@ -13,7 +13,7 @@ const { LINE, MICRO, compact, gap, inlineDot, modeBtn, sectionHeader, statusCard
 
 const WINDOWS = ["24u", "24h", "7d", "30d", "all"];
 
-function header(env, view, v) {
+function header(env, view, v, innerW) {
   const state = env.state;
   const hero = v.hero;
   const total = v.totals.input + v.totals.output;
@@ -51,6 +51,7 @@ function header(env, view, v) {
     env.reload();
   })));
 
+  if (innerW < 460) return ui.col({ key: "codex-head", w: "full", gap: 4 }, [left, right]);
   return ui.row({ key: "codex-head", w: "full", align: "center", justify: "between", gap: 8 }, [left, right]);
 }
 
@@ -91,7 +92,7 @@ function body(env, view, pal, v, innerW, padX) {
   }
 
   const total = v.totals.input + v.totals.output;
-  const parts = [header(env, view, v), rail(env, pal, v)];
+  const parts = [header(env, view, v, innerW), rail(env, pal, v)];
   if (state.error) parts.push(ui.text(state.error, { ...MICRO, color: "text-muted", wrap: true }));
   // 5-hour and weekly quota usage blocks sit at the top, right above "Tokens by model".
   const quotaBlocks = ledger.buildQuotaBlocks(env, view, pal, v, innerW);
@@ -99,7 +100,7 @@ function body(env, view, pal, v, innerW, padX) {
   if (v.rows.length === 0) {
     parts.push(statusCard(view, "codex-empty", "No requests in this window", "Usage appears here as soon as a request goes through the proxy.", null));
   } else {
-    parts.push(charts.buildTiles(env, view, pal, v, innerW));
+    if (v.tileItems.length) parts.push(charts.buildTiles(env, view, pal, v, innerW));
     parts.push(charts.buildStrip(env, view, pal, v, innerW));
     parts.push(ui.col({ key: "sec-models", w: "full", gap: 4 }, [
       sectionHeader("hdr-models", "Models", ui.text(`${fmt.fmtTokens(total)} · ${fmt.fmtCost(v.totals.cost)}`, { ...MICRO, tabular: true, color: "text-faint" })),

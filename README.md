@@ -21,50 +21,50 @@ If an account shows **unconfirmed**, you can still see local token counts. Choos
 ## Layout & preview
 
 <p align="center">
-  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" width="370" alt="Full Codex dashboard in OpenCode Desktop, with usage charts and six accounts"></a>
+  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" width="543" alt="Codex dashboard in OpenCode Desktop with combined quota, model usage and six accounts"></a>
 </p>
 
 ### Usage overview
 
-![24-hour overview with 236M tokens, a 97.49% cache hit rate and an estimated cost of $160.68](docs/images/overview.png)
+<img src="docs/images/overview.png" width="523" alt="24-hour overview: 263M tokens, 97.52% cache hit rate and an estimated API cost of $179.04">
 
 Choose **Today**, **24h**, **7d**, **30d** or **All** to see token totals, the cache hit rate and estimated API cost for that period. The totals combine proxy requests with local OpenCode `openai` activity. The dollar figure is an estimate, separate from your subscription bill.
 
 ### 5-hour and weekly quota
 
-![Active account acc4 has used 35% of its 5-hour quota and 5% of its weekly quota](docs/images/quota.png)
+<img src="docs/images/quota.png" width="523" alt="Across six accounts, average usage is 40% for the 5-hour window and 17% for the week">
 
-The current dashboard combines both bars in one card. Each percentage averages the accounts with a reading for that window, including cooling accounts. The timer shows the next reset and the ring shows the higher average. The screenshot shows the earlier single-account view.
+Each bar averages the accounts with a reading for that window, including cooling accounts. The timers show the next resets. The ring in the header shows the higher average, 40% here.
 
 ### Tokens by model
 
-![GPT-6.3 Astra occupies 72% of the token map](docs/images/tokens-by-model.png)
+<img src="docs/images/tokens-by-model.png" width="523" alt="Two equal-width tiles: GPT-6.3 Astra at 75% and GPT-6.3 Astra Fast at 24%">
 
-Larger tiles mean more tokens. Here, GPT-6.3 Astra accounts for 169M tokens, or 72% of the total. Hover over a tile to highlight the model or click it to open its details.
+Tiles split each row evenly so you can read the names and counts side by side. The percentage shows each model's share of all tokens. Hover to highlight a model or click to open its details. Smaller contributors appear in the model list below.
 
 ### Activity over time
 
-![24-hour activity chart in Tokens mode with a peak of 16M tokens](docs/images/over-time.png)
+<img src="docs/images/over-time.png" width="523" alt="24-hour activity chart in Tokens mode with a peak of 43M tokens">
 
 Switch between **Requests**, **Tokens** and **Cost** to see when usage peaked. Compare Requests with Tokens to tell whether a spike came from many calls or a few large ones.
 
 ### Model details
 
-![Models ranked by token count and percentage of total usage](docs/images/models.png)
+<img src="docs/images/models.png" width="523" alt="Six models ranked by token count and percentage of total usage">
 
 Expand a row to see request count, cached input, reasoning tokens, latency and estimated cost. You can also switch the current session to an available model. Older **Fast** aliases still appear in usage history even when hidden from the picker.
 
 ### Fast mode and sign-in
 
-![Accounts toolbar with Fast enabled and the Add account button](docs/images/account-controls.png)
+<img src="docs/images/account-controls.png" width="523" alt="Accounts toolbar with acc5 active, Fast enabled and the Add account button">
 
 **Add account** opens OpenCode's ChatGPT sign-in. **Fast** requests priority processing across sessions while keeping the selected model and reasoning effort. [Check OpenAI's rates](https://developers.openai.com/codex/pricing/): after the Business promotion ends on December 31, 2026, Fast turns off and asks for confirmation before you enable it again.
 
 ### Account switching
 
-![Account list showing acc3 cooling at 100% and acc4 active](docs/images/accounts.png)
+<img src="docs/images/accounts.png" width="523" alt="Six accounts with acc3 and acc4 cooling and acc5 active">
 
-The heading shows the active account, for example **Accounts, active: acc4**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Here, `acc3` is **cooling** until its 5-hour limit resets. **Logout** signs out the selected account.
+The heading shows the active account, here **Accounts, active: acc5**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
 
 ## More information
 
