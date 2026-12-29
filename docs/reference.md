@@ -31,6 +31,8 @@ The proxy buffers streaming responses until output starts. It can retry transien
 
 The `codex` provider uses the live catalog. GPT-6.0 models, GPT-6.2 models with a GPT-6.3 counterpart and separate Fast aliases start disabled. To hide OpenCode's native Fast aliases too, merge `providers.openai.models` from [opencode.codex.json](../opencode.codex.json) into your existing config. For manual provider registration, merge the full snippet.
 
+**Balanced** on GPT-6.3 Astra uses Medium with a short instruction to keep routine reasoning brief and spend more effort on complex tasks, conflicting evidence or failed checks. It has no fixed token budget. Select it on either `openai` or `codex` with the plugin loaded.
+
 The **Ultra** reasoning variant sends `max` to OpenAI. **Fast** is independent of reasoning effort. It sends `service_tier: "priority"` on supported models for proxy and interactive ChatGPT OAuth requests. Explicit proxy tiers take precedence. The dashboard toggle starts off and persists across restarts.
 
 Through December 31, 2026, the toggle applies only to Business accounts at the Standard usage rate. It switches off at midnight on January 1, 2027, in the proxy host's local time. Re-enabling requires confirmation. [OpenAI lists](https://developers.openai.com/codex/pricing/) 2× included usage for GPT-6.3 and 6.2, 2.5× for GPT-6.1 and 6.0, and 2× credit usage for these models.

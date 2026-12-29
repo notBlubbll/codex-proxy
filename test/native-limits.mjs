@@ -23,6 +23,9 @@ const connections = ["a", "b", "c", "d", "e"].map(id => ({ type: "credential", m
 let active = "a", confirm = true;
 const activations = [];
 const hooks = {};
+const astraModels = new Map(["openai", "codex"].map(provider => [provider, {
+  variants: ["low", "medium", "high"].map(id => ({ id, settings: { reasoningEffort: id, reasoningSummary: "auto" } })),
+}]));
 let rpc;
 fs.writeFileSync(path.join(path.dirname(file), ".codex-models.json"), JSON.stringify({ models: [
   { slug: "gpt-6.3-astra", service_tiers: [{ id: "priority", name: "Fast" }] },
@@ -53,7 +56,18 @@ const dispose = await plugin.setup({
     signal.addEventListener("abort", () => events.end());
     return events;
   } },
+  model: { transform(fn) {
+    fn({
+      get: (provider, id) => id === "gpt-6.3-astra" && astraModels.get(provider),
+      update: (provider, id, edit) => edit(astraModels.get(provider)),
+    });
+    return { dispose() {} };
+  } },
   session: { hook: async (name, fn, scope) => {
+    if (!scope && name === "context") {
+      hooks.balanced = fn;
+      return { dispose() { delete hooks.balanced; } };
+    }
     assert.equal(scope.providerID, "openai");
     hooks[name] = fn;
     return { dispose() { delete hooks[name]; } };
@@ -73,6 +87,21 @@ const emit = async (name, sessionID, data = {}) => {
 };
 const account = id => __test.statusReport().accounts.find(a => a.id === `oc-${id}`);
 try {
+  for (const [providerID, { variants }] of astraModels) {
+    assert.deepEqual(variants.map(v => v.id), ["low", "balanced", "medium", "high"]);
+    assert.deepEqual(variants[1].settings, variants[2].settings);
+    const event = { model: { ...model, providerID, variant: "balanced" }, system: [{ type: "text", text: "Original" }] };
+    await hooks.balanced(event);
+    await hooks.balanced(event);
+    assert.equal(event.system.length, 2);
+    assert.equal(event.system[0].text, "Original");
+    assert.match(event.system[1].text, /Keep reasoning brief/);
+    for (const override of [{ variant: "medium" }, { id: "gpt-6.2-sol" }, { providerID: "other" }]) {
+      const system = [];
+      await hooks.balanced({ model: { ...event.model, ...override }, system });
+      assert.deepEqual(system, []);
+    }
+  }
   const tier = async (ref = model, options = {}) => {
     await hooks.context({ model: ref, options });
     return options.serviceTier;
