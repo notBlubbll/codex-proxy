@@ -13,7 +13,7 @@ const { LINE, MICRO, compact, gap, inlineDot, modeBtn, sectionHeader, statusCard
 
 const WINDOWS = ["24u", "24h", "7d", "30d", "all"];
 
-function header(env, view, v, innerW) {
+function header(env, view, v) {
   const state = env.state;
   const hero = v.hero;
   const total = v.totals.input + v.totals.output;
@@ -27,7 +27,7 @@ function header(env, view, v, innerW) {
   const tokens = `${fmt.fmtTokens(total)}\u2009𝐓`;
   const headline = hasPct ? fmt.fmtPct(Math.min(100, hero.pct)) : tokens;
   const second = hasPct ? tokens : `${requests} request${requests === 1 ? "" : "s"}`;
-  const left = ui.row({ align: "center", gap: 0, shrink: true, minW: 0, help: heroHelp }, compact([
+  const left = ui.row({ align: "center", gap: 0, shrink: false, help: heroHelp }, compact([
     hasPct && ui.progressCircle({ appearance: "indicator", size: 16, strokeWidth: 2, percentage: Math.max(0, Math.min(100, hero.pct)), overlay: "surface-press" }),
     hasPct && gap(7),
     ui.text(headline, { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
@@ -51,8 +51,8 @@ function header(env, view, v, innerW) {
     env.reload();
   })));
 
-  if (innerW < 460) return ui.col({ key: "codex-head", w: "full", gap: 4 }, [left, right]);
-  return ui.row({ key: "codex-head", w: "full", align: "center", justify: "between", gap: 8 }, [left, right]);
+  // Wrap the filters as a group only when the actual labels no longer fit.
+  return ui.row({ key: "codex-head", w: "full", wrap: true, align: "center", justify: "between", gap: 4 }, [left, right]);
 }
 
 // A thin proportional bar: each model's share of the window's tokens.
@@ -92,7 +92,7 @@ function body(env, view, pal, v, innerW, padX) {
   }
 
   const total = v.totals.input + v.totals.output;
-  const parts = [header(env, view, v, innerW), rail(env, pal, v)];
+  const parts = [header(env, view, v), rail(env, pal, v)];
   if (state.error) parts.push(ui.text(state.error, { ...MICRO, color: "text-muted", wrap: true }));
   // 5-hour and weekly quota usage blocks sit at the top, right above "Tokens by model".
   const quotaBlocks = ledger.buildQuotaBlocks(env, view, pal, v, innerW);

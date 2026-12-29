@@ -1881,7 +1881,13 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       const tiles = [];
       const tree = JSON.stringify(panel.render(envFor({ usage: pairUsage }, true), view, { width, active: true }), (_, node) => {
         if (node?.kind === "box" && node.args[0].key?.startsWith("tile-")) tiles.push(node.args[0]);
-        if (node?.args?.[0]?.key === "codex-head") assert.equal(node.kind, width < 500 ? "col" : "row");
+        if (node?.args?.[0]?.key === "codex-head") {
+          const [props, groups] = node.args;
+          assert.equal(node.kind, "row");
+          assert.equal(props.wrap, true);
+          assert.equal(props.gap, 4);
+          assert.deepEqual(groups.map(group => group.args[0].shrink), [false, false]);
+        }
         return node;
       });
       assert.equal(tiles.length, 2);
