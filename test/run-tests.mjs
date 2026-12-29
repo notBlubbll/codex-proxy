@@ -1866,8 +1866,17 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         panelDef.onClose();
       }
     } finally { panelDef.onClose(); }
-    // email is hidden in the row title (acc1/acc2 shown); it only appears in hover help
-    assert.ok(rendered.includes('"text","args":["acc1"') || rendered.includes('"acc1"'), "neutral acc label");
+    // The label follows the status on the same line, with no separate title.
+    const inlineLabels = [];
+    JSON.parse(renderedReady, (_, node) => {
+      if (node?.kind === "row" && node.args[1]?.[1]?.args?.[0] === "[acc2]") {
+        inlineLabels.push(node.args[1][0].args[0]);
+      }
+      return node;
+    });
+    assert.deepEqual(inlineLabels, ["plus · cached · idle"]);
+    assert.ok(rendered.includes('"[acc1]"') && rendered.includes('"[acc2]"'));
+    assert.ok(!rendered.includes('"text","args":["acc1"'));
     assert.equal(v.accounts[0].active, true);
     // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });

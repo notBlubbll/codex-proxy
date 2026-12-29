@@ -253,10 +253,8 @@ function buildAccounts(env, view, pal, v, innerW) {
       const localNote = a.confirmed === false
         ? `local ${fmt.fmtTokens(w5 ? w5.tokens : 0)} 5h · ${fmt.fmtTokens(wk ? wk.tokens : 0)} 7d`
         : null;
-      const sub = [a.plan ? a.plan : null, tag, unconfirmed, localNote, accountStatus(a)].filter(Boolean).join(" · ");
-      // Emails are hidden by default; show acc1/acc2/… and reveal the account
-      // email (plus details) in the row's hover tooltip.
       const displayLabel = `acc${a.ordinal}`;
+      const sub = [a.plan, tag, unconfirmed, accountStatus(a)].filter(Boolean).join(" · ");
       const hoverLabel = a.email || a.fullLabel || a.label;
       const codexLoginBtn = a.confirmed === false
         ? ui.row(
@@ -293,10 +291,13 @@ function buildAccounts(env, view, pal, v, innerW) {
       rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 5, py: 6 }, [
         ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, compact([
           ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
-          ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, [
-            ui.text(displayLabel, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
-            ui.text(sub, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
-          ]),
+          ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, compact([
+            ui.row({ w: "full", gap: 4, align: "center" }, [
+              ui.text(sub, { ...TINY, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
+              ui.text(`[${displayLabel}]`, { ...TINY, color: "text-chrome", noWrap: true, shrink: false }),
+            ]),
+            localNote && ui.text(localNote, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+          ])),
           codexLoginBtn,
           setActiveBtn,
           logoutBtn,
