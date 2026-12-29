@@ -1866,15 +1866,22 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         panelDef.onClose();
       }
     } finally { panelDef.onClose(); }
-    // The label follows the status on the same line, with no separate title.
+    // Account labels lead the line, with the action buttons beside the paired bars.
     const inlineLabels = [];
+    const quotaRows = [];
     JSON.parse(renderedReady, (_, node) => {
-      if (node?.kind === "row" && node.args[1]?.[1]?.args?.[0] === "[acc2]") {
-        inlineLabels.push(node.args[1][0].args[0]);
+      if (node?.kind === "row" && node.args[1]?.[0]?.args?.[0] === "[acc2]") {
+        inlineLabels.push(node.args[1][1].args[0]);
+        assert.equal(node.args[1][0].args[1].weight, "semibold");
+      }
+      if (node?.kind === "row" && node.args[0].key === "account-quota-acc-2") {
+        quotaRows.push(node.args[1].map(child => child.args[0].key));
+        for (const bar of node.args[1][0].args[1]) assert.ok(!bar.args[0].grow);
       }
       return node;
     });
     assert.deepEqual(inlineLabels, ["plus · cached · idle"]);
+    assert.deepEqual(quotaRows, [["account-bars-acc-2", "account-actions-acc-2"]]);
     assert.ok(rendered.includes('"[acc1]"') && rendered.includes('"[acc2]"'));
     assert.ok(!rendered.includes('"text","args":["acc1"'));
     assert.equal(v.accounts[0].active, true);

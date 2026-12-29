@@ -228,10 +228,10 @@ function accountInlineBar(key, label, w, barW) {
     : local
       ? `${w.label}: ${fmt.fmtTokens(tokens)} local tokens used in the last ${label === "5h" ? "5 hours" : "7 days"} (plan quota not available yet)`
       : `${label}: quota appears after the first request`;
-  return ui.row({ key, grow: 1, minW: 0, gap: 5, align: "center", help }, [
+  return ui.row({ key, shrink: false, gap: 4, align: "center", help }, [
     ui.text(label, { ...TINY, tabular: true, color: "text-faint", noWrap: true }),
     miniBar(barW, Math.round(frac * barW), fill, has || local ? 1 : 0.35),
-    rText(has ? fmt.fmtPct(pct) : local ? fmt.fmtTokens(tokens) : "—", 34, { ...TINY, tabular: true, color: has || local ? "text-muted" : "text-faint", noWrap: true }),
+    rText(has ? fmt.fmtPct(pct) : local ? fmt.fmtTokens(tokens) : "—", 30, { ...TINY, tabular: true, color: has || local ? "text-muted" : "text-faint", noWrap: true }),
   ]);
 }
 
@@ -242,7 +242,9 @@ function buildAccounts(env, view, pal, v, innerW) {
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
     ]));
   } else {
-    const barW = Math.max(32, Math.min(76, Math.round(innerW * 0.11)));
+    const inlineActions = innerW >= 380;
+    const barW = Math.max(18, Math.min(76, Math.round(innerW * 0.11),
+      Math.floor((innerW - (inlineActions ? 316 : 168)) / 2)));
     v.accounts.forEach((a, index) => {
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
@@ -280,30 +282,30 @@ function buildAccounts(env, view, pal, v, innerW) {
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
-      const quotaRow = a.confirmed === false
-        ? ui.row({ w: "full", px: 12, pl: 31, h: 16, align: "center", help: `Usage not visible due to missing Codex auth. Local usage: ${fmt.fmtTokens(w5 ? w5.tokens : 0)} tokens in 5h, ${fmt.fmtTokens(wk ? wk.tokens : 0)} tokens in 7d.` }, [
-            ui.text("Usage not visible due to missing Codex auth", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
-          ])
-        : ui.row({ w: "full", px: 12, pl: 31, gap: 10, align: "center" }, [
+      const actions = ui.row({ key: `account-actions-${a.id}`, gap: 6, shrink: false, align: "center" },
+        compact([codexLoginBtn, setActiveBtn, logoutBtn]));
+      const quota = a.confirmed === false
+        ? ui.text("Usage not visible due to missing Codex auth", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
+        : ui.row({ key: `account-bars-${a.id}`, gap: 12, align: "center", shrink: false }, [
             accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
             accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
           ]);
-      rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 5, py: 6 }, [
+      const besideQuota = inlineActions && (a.confirmed !== false || innerW >= 500);
+      rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 3, py: 6 }, compact([
         ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, compact([
           ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
           ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, compact([
             ui.row({ w: "full", gap: 4, align: "center" }, [
+              ui.text(`[${displayLabel}]`, { ...MICRO, weight: "semibold", color: "text-chrome", noWrap: true, shrink: false }),
               ui.text(sub, { ...TINY, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
-              ui.text(`[${displayLabel}]`, { ...TINY, color: "text-chrome", noWrap: true, shrink: false }),
             ]),
             localNote && ui.text(localNote, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ])),
-          codexLoginBtn,
-          setActiveBtn,
-          logoutBtn,
         ])),
-        quotaRow,
-      ]));
+        ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 31, pr: 12, gap: 8, justify: "between", align: "center" },
+          compact([quota, besideQuota && actions])),
+        !besideQuota && ui.row({ w: "full", pr: 12, justify: "end" }, [actions]),
+      ])));
     });
   }
   return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
