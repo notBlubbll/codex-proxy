@@ -1,6 +1,5 @@
 // Turns the proxy's payloads into what the tab draws. Pure: no UI, no clock of
-// its own, and every missing field is treated as zero so a half-loaded report
-// renders a quiet page instead of throwing.
+// its own. Unknown plan percentages stay distinct from actual zero readings.
 const { fmtTokens, fmtCost, displayName, familyOf } = require("./format");
 
 const ZERO = Object.freeze({
@@ -35,6 +34,12 @@ function quotaWindowLabel(minutes, fallback) {
   return fallback;
 }
 
+function quotaPercent(value) {
+  if (typeof value !== "number" && !(typeof value === "string" && value.trim())) return null;
+  const pct = Number(value);
+  return Number.isFinite(pct) && pct >= 0 ? Math.min(100, pct) : null;
+}
+
 // Codex identities from /status: label, plan, source kind, quota windows, cooldown.
 // Each quota window becomes a Prism-style usage bar row in the Accounts section.
 function accountRows(status, now) {
@@ -42,8 +47,8 @@ function accountRows(status, now) {
   const at = num(now) || Date.now();
   return list.map((a, index) => {
     const q = (a && a.quota) || {};
-    const primary = q.primaryUsedPercent != null ? num(q.primaryUsedPercent) : null;
-    const secondary = q.secondaryUsedPercent != null ? num(q.secondaryUsedPercent) : null;
+    const primary = quotaPercent(q.primaryUsedPercent);
+    const secondary = quotaPercent(q.secondaryUsedPercent);
     const primaryResetAt = q.primaryResetAt != null ? num(q.primaryResetAt) : 0;
     const secondaryResetAt = q.secondaryResetAt != null ? num(q.secondaryResetAt) : 0;
     const local = (a && a.localUsage) || {};
@@ -176,30 +181,33 @@ function binsOf(series, win, timeMode, cols) {
   return out;
 }
 
-// The identity whose quota drives the top-of-tab blocks and header ring: the live
-// Codex login when it has quota data, otherwise the first identity that does.
-function quotaSource(accounts) {
-  // The top 5-hour / Weekly blocks always follow the active account (with a
-  // placeholder when its quota is not known yet), then the live login, then any
-  // identity that has quota data.
-  const active = accounts.find((a) => a.active);
-  if (active) return active;
-  const withQuota = accounts.filter((a) => a.windows.length > 0);
-  return withQuota.find((a) => a.primary) || withQuota[0] || accounts.find((a) => a.primary) || accounts[0] || null;
+// OpenAI reports percentages, not absolute allowances. Give each known reading
+// equal weight, including cooling accounts. Each window has its own sample size.
+function combinedQuota(accounts) {
+  const confirmed = accounts.filter(a => a.confirmed);
+  if (!confirmed.length) return [];
+  return ["fiveHour", "week"].map((id, index) => {
+    const readings = confirmed.map(a => a.windows[index]).filter(w => w.pct != null);
+    const sum = readings.reduce((total, w) => total + w.pct, 0);
+    const resets = readings.filter(w => w.resetSec > 0 && w.pct > 0).map(w => w.resetSec);
+    return {
+      id,
+      label: readings.length ? readings[0].label : confirmed[0].windows[index].label,
+      count: readings.length,
+      pct: readings.length ? sum / readings.length : null,
+      resetSec: resets.length ? Math.min(...resets) : 0,
+    };
+  });
 }
 
-// Header hero: like Prism's plan-quota ring, lead with the highest quota window
-// of the live Codex login (or the first identity that has quota data).
-function heroOf(totals, pick) {
+function heroOf(totals, windows) {
   const hero = { pct: null, window: null, label: null, resetSec: 0, text: fmtTokens(totals.input + totals.output), requests: totals.requests, cachePct: totals.cachedPct };
-  if (pick) {
-    for (const w of pick.windows) {
-      if (hero.pct == null || w.pct > hero.pct) {
-        hero.pct = w.pct;
-        hero.window = w.id;
-        hero.label = w.label;
-        hero.resetSec = w.resetSec;
-      }
+  for (const w of windows) {
+    if (w.pct != null && (hero.pct == null || w.pct > hero.pct)) {
+      hero.pct = w.pct;
+      hero.window = w.id;
+      hero.label = w.label;
+      hero.resetSec = w.resetSec;
     }
   }
   return hero;
@@ -252,31 +260,21 @@ function buildView({ usage, status, series, win = "24h", timeMode = "tokens", co
 
   const bins = binsOf(series, win, timeMode, cols);
   const accounts = accountRows(status, now);
-  const pick = quotaSource(accounts) || accounts.find((a) => a.active) || accounts[0] || null;
-  // Top blocks show the active account's 5-hour and weekly windows with a neutral
-  // identity label (acc1, acc2, …), never the account email. When no quota has been
-  // observed yet the two blocks still render with a dash placeholder.
-  const windowsForPick = pick
-    ? (pick.windows.length ? pick.windows : [
-        { id: "fiveHour", label: "5-hour", pct: null, resetAt: 0, resetSec: 0 },
-        { id: "week", label: "Weekly", pct: null, resetAt: 0, resetSec: 0 },
-      ])
-    : [];
-  const quotaUnavailable = !!(pick && pick.confirmed === false);
-  const quotaBlocks = pick && !quotaUnavailable ? windowsForPick.map((w) => ({ ...w, account: `acc${pick.ordinal}`, primary: pick.primary })) : [];
+  const active = accounts.find(a => a.active);
+  const quotaBlocks = combinedQuota(accounts);
   return {
     win,
     now: num(now),
     totals,
-    hero: heroOf(totals, pick),
+    hero: heroOf(totals, quotaBlocks),
     rail,
     tileItems,
     rows,
     bins,
     seriesWindow: bins.window,
     quotaBlocks,
-    quotaUnavailable,
-    quotaAccount: pick ? `acc${pick.ordinal}` : null,
+    quotaUnavailable: accounts.length > 0 && !quotaBlocks.length,
+    activeAccount: active ? `acc${active.ordinal}` : null,
     accounts,
     errors: errorRows(status),
   };

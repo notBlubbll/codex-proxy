@@ -163,54 +163,48 @@ function accountHelp(a) {
   return bits.join(" · ");
 }
 
-// Two Prism-style usage blocks at the top of the tab (above "Tokens by model"),
-// one for the 5-hour quota window and one for the weekly window of the live
-// Codex identity. Threshold colours: text-muted → status-warning at 80% →
-// status-danger at 100%.
+// One combined quota card with independent 5-hour and weekly averages.
 function buildQuotaBlocks(env, view, pal, v, innerW) {
   if (v.quotaUnavailable) {
     return ui.col(
-      { key: "quota-unavailable", w: "full", px: 10, py: 8, gap: 2, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help: `${v.quotaAccount || "This account"} has no Codex login, so 5-hour and Weekly plan quota is unavailable — use Codex login on the account below to enable it.` },
+      { key: "quota-unavailable", w: "full", px: 10, py: 8, gap: 2, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5 },
       [
         ui.row({ w: "full", gap: 6, align: "center" }, compact([
           ui.icon("clock", { size: 13, color: "icon-weak" }),
           ui.text("Usage not visible due to missing Codex auth", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
-          v.quotaAccount ? ui.text(v.quotaAccount, { ...TINY, tabular: true, color: "text-faint", noWrap: true }) : null,
         ])),
-        ui.text("5-hour and Weekly quota need a Codex login for this account.", { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
+        ui.text("Choose Codex login in Accounts to see plan quota.", { ...TINY, color: "text-faint", wrap: true }),
       ],
     );
   }
   if (!v.quotaBlocks || v.quotaBlocks.length === 0) return null;
-  const blockW = Math.max(96, Math.floor((innerW - 6) / 2) - 20);
+  const blockW = Math.floor((innerW - 42) / 2);
   const blocks = v.quotaBlocks.map((w) => {
     const has = w.pct != null;
-    const local = !has && w.tokens != null;
-    const pct = has ? Math.max(0, Math.min(100, Number(w.pct) || 0)) : 0;
-    const tokens = Number(w.tokens) || 0;
-    const frac = has ? pct / 100 : local ? Math.min(1, tokens / 1_000_000) : 0;
+    const pct = has ? w.pct : 0;
     const fill = pct >= 100 ? "status-danger" : pct >= 80 ? "status-warning" : "text-muted";
-    const resetText = has && w.resetSec > 0 ? `resets in ${fmt.fmtCountdown(w.resetSec)}` : "no quota data yet";
-    const sub = [w.account || null, local ? `local ${w.id === "fiveHour" ? "5h" : "7d"} tokens` : resetText].filter(Boolean).join(" · ");
+    const count = `${w.count} ${w.count === 1 ? "account" : "accounts"}`;
+    const reset = w.resetSec > 0 ? `next reset in ${fmt.fmtCountdown(w.resetSec)}` : "";
+    const sub = !has ? "No quota data yet" : reset && blockW < 165 ? reset : [count, reset].filter(Boolean).join(" · ");
     const help = has
-      ? `${w.account || "identity"} · ${w.label} quota: ${fmt.fmtPct(pct)} used · ${resetText}`
-      : local
-        ? `${w.account || "identity"} · ${w.label}: ${fmt.fmtTokens(tokens)} local tokens used in the last ${w.id === "fiveHour" ? "5 hours" : "7 days"} (plan quota not available for this credential yet)`
-        : `${w.account || "identity"} · ${w.label}: no quota data yet`;
+      ? `${w.label} average: ${fmt.fmtPct2(pct)} used across ${w.count} of ${v.accounts.length} accounts with readings${reset ? ` · ${reset}` : ""}.`
+      : `${w.label}: no quota data yet`;
     return ui.col(
-      { key: `quota-block-${w.id}`, grow: 1, minW: 0, gap: 5, px: 10, py: 8, radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, help },
+      { key: `quota-block-${w.id}`, w: blockW, gap: 5, help },
       [
         ui.row({ w: "full", gap: 6, align: "center" }, [
           ui.icon("clock", { size: 13, color: pct >= 80 ? fill : "icon-weak" }),
           ui.text(w.label, { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
-          ui.text(has ? fmt.fmtPct(pct) : local ? `${fmt.fmtTokens(tokens)} tok` : "—", { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
+          ui.text(has ? fmt.fmtPct(pct) : "—", { size: 16, weight: "medium", lineHeight: 20, tracking: -0.04, tabular: true, color: "text-chrome", noWrap: true }),
         ]),
-        miniBar(blockW, Math.round(frac * blockW), fill, has || local ? 1 : 0.35),
+        miniBar(blockW, Math.round(pct * blockW / 100), fill, has ? 1 : 0.35),
         ui.text(sub, { ...TINY, tabular: true, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
       ],
     );
   });
-  return ui.row({ key: "quota-blocks", w: "full", gap: 6, align: "start" }, blocks);
+  return ui.row({ key: "quota-blocks", w: "full", px: 10, py: 8, gap: 10, align: "center", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5 }, [
+    blocks[0], ui.box({ w: 1, h: 44, fill: "border-base" }), blocks[1],
+  ]);
 }
 
 // A compact inline usage bar for one account row: "5h" / "Wk" label, small

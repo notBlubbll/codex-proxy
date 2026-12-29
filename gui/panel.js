@@ -20,7 +20,7 @@ function header(env, view, v) {
   const requests = Math.round(v.totals.requests);
   const hasPct = hero.pct != null;
   const heroHelp = hasPct
-    ? `${fmt.fmtPct(Math.min(100, hero.pct))} of your ${hero.label || "plan"} quota used${hero.resetSec > 0 ? ` (resets in ${fmt.fmtCountdown(hero.resetSec)})` : ""}.`
+    ? `Average ${hero.label} usage: ${fmt.fmtPct2(hero.pct)}${hero.resetSec > 0 ? ` (next reset in ${fmt.fmtCountdown(hero.resetSec)})` : ""}.`
     : "Tokens sent and received in this window. The proxy reports no plan quota yet.";
   // With a quota percentage the ring leads, like Prism's plan-quota header;
   // without one the token count leads and the request count takes its slot.
@@ -141,12 +141,15 @@ function body(env, view, pal, v, innerW, padX) {
     { key: "accounts-add", role: "button", label: "Add account", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: "Sign in with ChatGPT through OpenCode's Add OAuth flow to add another account", onPress: view.Handler(() => { if (env.addAccount) env.addAccount(); }) },
     [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
   );
+  const title = v.activeAccount ? `Accounts, active: ${v.activeAccount}` : "Accounts";
+  const actions = ui.row({ gap: 8, align: "center" }, compact([
+    innerW >= 390 && ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
+    fastBtn,
+    addAccountBtn,
+  ]));
   parts.push(ui.col({ key: "sec-accounts", w: "full", gap: 4 }, [
-    sectionHeader("hdr-accounts", "Accounts", ui.row({ gap: 8, align: "center" }, compact([
-      innerW >= 330 && ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
-      fastBtn,
-      addAccountBtn,
-    ]))),
+    sectionHeader("hdr-accounts", title, innerW >= 305 ? actions : null),
+    ...(innerW < 305 ? [actions] : []),
     ...(fastWarning ? [fastWarning] : []),
     ledger.buildAccounts(env, view, pal, v, innerW),
   ]));

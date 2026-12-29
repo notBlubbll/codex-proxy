@@ -34,7 +34,7 @@ Choose **Today**, **24h**, **7d**, **30d** or **All** to see token totals, the c
 
 ![Active account acc4 has used 35% of its 5-hour quota and 5% of its weekly quota](docs/images/quota.png)
 
-These two bars follow the active account. Each shows how much quota you've used and when it resets. The ring in the header shows the higher percentage. If a refresh fails, the dashboard keeps the last valid reading.
+The current dashboard combines both bars in one card. Each percentage averages the accounts with a reading for that window, including cooling accounts. The timer shows the next reset and the ring shows the higher average. The screenshot shows the earlier single-account view.
 
 ### Tokens by model
 
@@ -64,7 +64,7 @@ Expand a row to see request count, cached input, reasoning tokens, latency and e
 
 ![Account list showing acc3 cooling at 100% and acc4 active](docs/images/accounts.png)
 
-Hover over an account label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Here, `acc3` has reached its 5-hour limit, so it stays **cooling** until reset. **Logout** signs out the selected account.
+The heading shows the active account, for example **Accounts, active: acc4**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Here, `acc3` is **cooling** until its 5-hour limit resets. **Logout** signs out the selected account.
 
 ## More information
 

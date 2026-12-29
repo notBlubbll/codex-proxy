@@ -1812,8 +1812,8 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.accounts[0].windows[1].label, "Weekly");
     assert.equal(v.accounts[0].windows[1].pct, 44);
     assert.equal(v.accounts[1].windows[0].pct, 100);
-    // header hero follows the live login's highest quota window (Prism ring)
-    assert.equal(v.hero.pct, 44);
+    // Both averages include the cooling account; the ring shows the higher one.
+    assert.equal(v.hero.pct, 67);
     assert.equal(v.hero.window, "week");
     assert.equal(v.hero.label, "Weekly");
     assert.ok(v.hero.resetSec > 86000);
@@ -1821,14 +1821,12 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.quotaBlocks.length, 2);
     assert.equal(v.quotaBlocks[0].id, "fiveHour");
     assert.equal(v.quotaBlocks[0].label, "5-hour");
-    assert.equal(v.quotaBlocks[0].pct, 12);
+    assert.equal(v.quotaBlocks[0].pct, 56);
     assert.equal(v.quotaBlocks[1].id, "week");
     assert.equal(v.quotaBlocks[1].label, "Weekly");
-    assert.equal(v.quotaBlocks[1].pct, 44);
-    // blocks use neutral labels (acc1, …), never the account email
-    assert.equal(v.quotaBlocks[0].account, "acc1");
-    assert.equal(v.quotaBlocks[1].account, "acc1");
-    assert.equal(v.quotaAccount, "acc1");
+    assert.equal(v.quotaBlocks[1].pct, 67);
+    assert.deepEqual(v.quotaBlocks.map(w => w.count), [2, 2]);
+    assert.equal(v.activeAccount, "acc1");
     assert.ok(!JSON.stringify(v.quotaBlocks).includes("@"));
     // window labels follow the upstream window-minutes headers when present
     const custom = shape.buildView({ usage, status: { accounts: [{ id: "x", label: "x", primary: true, quota: { primaryUsedPercent: 5, primaryWindowMinutes: 300, secondaryUsedPercent: 60, secondaryWindowMinutes: 10080 } }] }, series: null, win: "24h", timeMode: "tokens", cols: 36, now });
@@ -1844,6 +1842,23 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(uv.quotaUnavailable, true);
     assert.equal(uv.quotaBlocks.length, 0);
     assert.equal(uv.hero.pct, null);
+    const mixed = { accounts: [
+      { ...status.accounts[0], active: false },
+      status.accounts[1],
+      { id: "partial", quota: { primaryUsedPercent: 0, secondaryUsedPercent: "unknown" } },
+      unconfirmedStatus.accounts[0],
+      { id: "weekly", quota: { secondaryUsedPercent: 16, secondaryResetAt: now + 900e3 } },
+    ] };
+    const combined = shape.buildView({ status: mixed, now });
+    assert.equal(combined.activeAccount, "acc4");
+    assert.deepEqual(combined.quotaBlocks.map(w => [w.count, w.pct, w.resetSec]), [[3, 112 / 3, 3600], [3, 50, 900]]);
+    const switched = shape.buildView({ status: { accounts: mixed.accounts.map((a, i) => ({ ...a, active: i === 2 })) }, now });
+    assert.equal(switched.activeAccount, "acc3");
+    assert.deepEqual(switched.quotaBlocks, combined.quotaBlocks);
+    const partial = shape.buildView({ status: { accounts: [mixed.accounts[2]] }, now });
+    assert.equal(partial.activeAccount, null);
+    assert.deepEqual(partial.quotaBlocks.map(w => w.pct), [0, null]);
+    assert.equal(partial.hero.pct, 0);
     assert.equal(v.errors.length, 1);
     assert.equal(v.bins.available, true);
     assert.equal(v.bins.list.length, 36);
@@ -1866,7 +1881,11 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const iAccounts = rendered.indexOf('"sec-accounts"');
     assert.ok(iQuota > 0 && iTiles > iQuota, `quota blocks must sit above Tokens by model: quota=${iQuota} tiles=${iTiles}`);
     assert.ok(iModels > 0 && iErrors > iModels && iAccounts > iErrors, `section order models=${iModels} errors=${iErrors} accounts=${iAccounts}`);
-    assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
+    assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "both windows in the combined card");
+    assert.ok(rendered.includes("Accounts, active: acc1") && rendered.includes("2 accounts · next reset in"));
+    const renderedMixed = JSON.stringify(panel.render(envFor({ statusReport: mixed }, true), view, { width: 320, active: true }));
+    assert.ok(renderedMixed.includes("Accounts, active: acc4") && renderedMixed.includes("3 of 5 accounts"));
+    assert.ok(!renderedMixed.includes('"quota-unavailable"'));
     assert.ok(rendered.includes("$1.23 est."), "header cost");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
     const promoEnv = envFor({ statusReport: { ...status, fastMode: false, fastModels: ["gpt-6.3-astra"], fastPromoUntil: new Date(2027, 0, 1).getTime() } }, true);
