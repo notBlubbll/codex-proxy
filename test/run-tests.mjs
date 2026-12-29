@@ -1763,10 +1763,11 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(fmt.familyOf("gpt-6.1-terra"), "terra");
 
     const now = Date.now();
-    assert.equal(fmt.fmtCost(0), "$0");
-    assert.equal(fmt.fmtCost(0.004), "<$0.01");
-    assert.equal(fmt.fmtCost(1.864), "$1.86");
-    assert.equal(fmt.fmtCost(1234.5), "$1,234.50");
+    assert.equal(fmt.fmtCost(0), "~0$");
+    assert.equal(fmt.fmtCost(0.004), "<0.01$");
+    assert.equal(fmt.fmtCost(168), "~168$");
+    assert.equal(fmt.fmtCost(1.864), "~1.86$");
+    assert.equal(fmt.fmtCost(1234.5), "~1,234.50$");
     const usage = {
       windows: {
         "24h": {
@@ -1799,8 +1800,8 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.rows[1].cost, 0.73);
     const costView = shape.buildView({ usage, status, series, win: "24h", timeMode: "cost", cols: 36, now });
     assert.equal(costView.bins.available, true);
-    assert.equal(costView.bins.rightText, "total $1.23");
-    assert.equal(costView.bins.midText, "peak $0.83");
+    assert.equal(costView.bins.rightText, "total ~1.23$");
+    assert.equal(costView.bins.midText, "peak ~0.83$");
     assert.equal(v.accounts.length, 2);
     assert.equal(v.accounts[0].primaryUsed, 12);
     assert.equal(v.accounts[1].cached, true);
@@ -1886,7 +1887,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const renderedMixed = JSON.stringify(panel.render(envFor({ statusReport: mixed }, true), view, { width: 320, active: true }));
     assert.ok(renderedMixed.includes("Accounts, active: acc4") && renderedMixed.includes("3 of 5 accounts"));
     assert.ok(!renderedMixed.includes('"quota-unavailable"'));
-    assert.ok(rendered.includes("$1.23 est."), "header cost");
+    assert.ok(rendered.includes("~1.23$") && !rendered.includes(" est."), "compact estimated costs");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
     const promoEnv = envFor({ statusReport: { ...status, fastMode: false, fastModels: ["gpt-6.3-astra"], fastPromoUntil: new Date(2027, 0, 1).getTime() } }, true);
     let promoClick;

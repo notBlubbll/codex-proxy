@@ -41,7 +41,7 @@ function header(env, view, v) {
     gap(7),
     inlineDot(),
     gap(7),
-    ui.text(`${fmt.fmtCost(v.totals.cost)} est.`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
+    ui.text(fmt.fmtCost(v.totals.cost), { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
   ]));
 
   const right = ui.row({ gap: 2, align: "center", shrink: false }, WINDOWS.map((win) => modeBtn(view, `pw-${win}`, fmt.windowLabel(win), state.win === win, () => {
@@ -101,7 +101,7 @@ function body(env, view, pal, v, innerW, padX) {
     parts.push(charts.buildTiles(env, view, pal, v, innerW));
     parts.push(charts.buildStrip(env, view, pal, v, innerW));
     parts.push(ui.col({ key: "sec-models", w: "full", gap: 4 }, [
-      sectionHeader("hdr-models", "Models", ui.text(`${fmt.fmtTokens(total)} · ${fmt.fmtCost(v.totals.cost)} est.`, { ...MICRO, tabular: true, color: "text-faint" })),
+      sectionHeader("hdr-models", "Models", ui.text(`${fmt.fmtTokens(total)} · ${fmt.fmtCost(v.totals.cost)}`, { ...MICRO, tabular: true, color: "text-faint" })),
       ledger.buildModels(env, view, pal, v, innerW),
     ]));
   }

@@ -53,7 +53,7 @@ function setFocus(env, id, ev) {
 
 function details(env, view, row, last) {
   const lines = [
-    `${plural(row.requests, "request")} · ${fmt.fmtCost(row.cost)} est. · avg ${fmt.fmtMs(row.avgMs)}`,
+    `${plural(row.requests, "request")} · ${fmt.fmtCost(row.cost)} · avg ${fmt.fmtMs(row.avgMs)}`,
     `Input ${fmt.fmtTokens(row.input)} · ${fmt.fmtPct(row.cachedPct)} cached · ${fmt.fmtTokens(row.uncached)} uncached`,
     `Output ${fmt.fmtTokens(row.output)}${row.reasoning > 0 ? ` · reasoning ${fmt.fmtTokens(row.reasoning)}` : ""} · first token ${row.ttftN > 0 && row.ttftMs > 0 ? fmt.fmtMs(row.ttftMs) : "—"}`,
   ];
@@ -90,7 +90,7 @@ function buildModels(env, view, pal, v, innerW) {
     const corners = first && last ? [5.5, 5.5, 5.5, 5.5] : first ? [5.5, 5.5, 0, 0] : last ? [0, 0, 5.5, 5.5] : undefined;
     const cat = pal.family(row.family);
     const fw = Math.round(Math.max(0, Math.min(1, row.share)) * barW);
-    const help = `${row.name} · ${fmt.fmtTokens(row.tokens)} tokens (${fmt.fmtPct(row.share * 100)}) · ${plural(row.requests, "request")} · ${fmt.fmtCost(row.cost)} est. · avg ${fmt.fmtMs(row.avgMs)}`;
+    const help = `${row.name} · ${fmt.fmtTokens(row.tokens)} tokens (${fmt.fmtPct(row.share * 100)}) · ${plural(row.requests, "request")} · ${fmt.fmtCost(row.cost)} · avg ${fmt.fmtMs(row.avgMs)}`;
     rows.push(ui.frame(
       {
         key: `row-${row.id}`,
