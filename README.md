@@ -21,50 +21,50 @@ If an account shows **unconfirmed**, you can still see local token counts. Choos
 ## Layout & preview
 
 <p align="center">
-  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" width="543" alt="Codex dashboard in OpenCode Desktop with combined quota, model usage and six accounts"></a>
+  <a href="docs/images/dashboard.png"><img src="docs/images/dashboard.png" width="483" alt="Codex dashboard in OpenCode Desktop with combined quota, six model tiles and six accounts"></a>
 </p>
 
 ### Usage overview
 
-<img src="docs/images/overview.png" width="523" alt="24-hour overview: 263M tokens, 97.52% cache hit rate and an estimated API cost of $179.04">
+<img src="docs/images/overview.png" width="463" alt="24-hour overview: 286M tokens, 97.52% cache hit rate and an estimated API cost of $193.11">
 
-Choose **Today**, **24h**, **7d**, **30d** or **All** to see token totals, the cache hit rate and estimated API cost for that period. The totals combine proxy requests with local OpenCode `openai` activity. The dollar figure is an estimate, separate from your subscription bill.
+Choose **Today**, **24h**, **7d**, **30d** or **All** to see total tokens (𝐓), cache hit rate (ℂ) and estimated API cost for that period. The totals combine proxy requests with local OpenCode `openai` activity. The dollar figure is an estimate, separate from your subscription bill.
 
 ### 5-hour and weekly quota
 
-<img src="docs/images/quota.png" width="523" alt="Across six accounts, average usage is 40% for the 5-hour window and 17% for the week">
+<img src="docs/images/quota.png" width="463" alt="Across six accounts, average usage is 57% for the 5-hour window and 20% for the week">
 
-Each bar averages the accounts with a reading for that window, including cooling accounts. The timers show the next resets. The ring in the header shows the higher average, 40% here.
+Each bar averages the accounts with a reading for that window, including cooling accounts. The timers show the next resets. The ring in the header shows the higher average, 57% here.
 
 ### Tokens by model
 
-<img src="docs/images/tokens-by-model.png" width="523" alt="Two equal-width tiles: GPT-6.3 Astra at 75% and GPT-6.3 Astra Fast at 24%">
+<img src="docs/images/tokens-by-model.png" width="463" alt="Six compact tiles in two rows, including GPT-5.6 Luna at 612k tokens and Luna Fast at 415k">
 
 Every model with token usage gets a tile, even below 1%. Tiles split each row evenly, and the percentage shows each model's share of all tokens. Hover to highlight a model or click to open its details.
 
 ### Activity over time
 
-<img src="docs/images/over-time.png" width="523" alt="24-hour activity chart in Tokens mode with a peak of 43M tokens">
+<img src="docs/images/over-time.png" width="463" alt="24-hour activity chart in Tokens mode with a peak of 58M tokens">
 
 Switch between **Requests**, **Tokens** and **Cost** to see when usage peaked. Compare Requests with Tokens to tell whether a spike came from many calls or a few large ones.
 
 ### Model details
 
-<img src="docs/images/models.png" width="523" alt="Six models ranked by token count and percentage of total usage">
+<img src="docs/images/models.png" width="463" alt="Six models ranked by token count and percentage of total usage">
 
 Expand a row to see request count, cached input, reasoning tokens, latency and estimated cost. You can also switch the current session to an available model. Older **Fast** aliases still appear in usage history even when hidden from the picker.
 
 ### Fast mode and sign-in
 
-<img src="docs/images/account-controls.png" width="523" alt="Accounts toolbar with acc5 active, Fast enabled and the Add account button">
+<img src="docs/images/account-controls.png" width="463" alt="Accounts toolbar with acc6 active, Fast enabled and the Add account button">
 
 **Add account** opens OpenCode's ChatGPT sign-in. **Fast** requests priority processing across sessions while keeping the selected model and reasoning effort. [Check OpenAI's rates](https://developers.openai.com/codex/pricing/): after the Business promotion ends on December 31, 2026, Fast turns off and asks for confirmation before you enable it again.
 
 ### Account switching
 
-<img src="docs/images/accounts.png" width="523" alt="Six accounts with acc3 and acc4 cooling and acc5 active">
+<img src="docs/images/accounts.png" width="463" alt="Six accounts with acc3, acc4 and acc5 cooling and acc6 active">
 
-The heading shows the active account, here **Accounts, active: acc5**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
+The heading shows the active account, here **Accounts, active: acc6**. Hover over a label to see its email. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
 
 ## More information
 
