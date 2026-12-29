@@ -23,9 +23,15 @@ const connections = ["a", "b", "c", "d", "e"].map(id => ({ type: "credential", m
 let active = "a", confirm = true;
 const activations = [];
 const hooks = {};
-const astraModels = new Map(["openai", "codex"].map(provider => [provider, {
+const models = ["openai", "codex"].flatMap(providerID => ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-5.6-luna"].map(id => ({
+  providerID, id,
   variants: ["low", "medium", "high"].map(id => ({ id, settings: { reasoningEffort: id, reasoningSummary: "auto" } })),
-}]));
+})));
+const unsupported = [
+  { ...models[0], providerID: "other" },
+  { ...models[0], id: "low-only", variants: models[0].variants.slice(0, 1) },
+  { ...models[0], id: "no-low", variants: models[0].variants.slice(1) },
+];
 let rpc;
 fs.writeFileSync(path.join(path.dirname(file), ".codex-models.json"), JSON.stringify({ models: [
   { slug: "gpt-6.3-astra", service_tiers: [{ id: "priority", name: "Fast" }] },
@@ -57,10 +63,12 @@ const dispose = await plugin.setup({
     return events;
   } },
   model: { transform(fn) {
-    fn({
-      get: (provider, id) => id === "gpt-6.3-astra" && astraModels.get(provider),
-      update: (provider, id, edit) => edit(astraModels.get(provider)),
-    });
+    const editor = {
+      list: () => [...models, ...unsupported],
+      update: (provider, id, edit) => edit(models.find(m => m.providerID === provider && m.id === id)),
+    };
+    fn(editor);
+    fn(editor);
     return { dispose() {} };
   } },
   session: { hook: async (name, fn, scope) => {
@@ -87,16 +95,16 @@ const emit = async (name, sessionID, data = {}) => {
 };
 const account = id => __test.statusReport().accounts.find(a => a.id === `oc-${id}`);
 try {
-  for (const [providerID, { variants }] of astraModels) {
+  for (const { providerID, id, variants } of models) {
     assert.deepEqual(variants.map(v => v.id), ["low", "balanced", "medium", "high"]);
     assert.deepEqual(variants[1].settings, variants[2].settings);
-    const event = { model: { ...model, providerID, variant: "balanced" }, system: [{ type: "text", text: "Original" }] };
+    const event = { model: { id, providerID, variant: "balanced" }, system: [{ type: "text", text: "Original" }] };
     await hooks.balanced(event);
     await hooks.balanced(event);
     assert.equal(event.system.length, 2);
     assert.equal(event.system[0].text, "Original");
     assert.match(event.system[1].text, /Keep reasoning brief/);
-    for (const override of [{ variant: "medium" }, { id: "gpt-6.2-sol" }, { providerID: "other" }]) {
+    for (const override of [{ variant: "medium" }, { providerID: "other" }]) {
       const system = [];
       await hooks.balanced({ model: { ...event.model, ...override }, system });
       assert.deepEqual(system, []);

@@ -2212,7 +2212,6 @@ function setFastMode(enabled, allowExtraUsage) {
   return { ok: true, fastMode: enabled };
 }
 
-const BALANCED_MODEL = "gpt-6.3-astra";
 const BALANCED_INSTRUCTION = "Keep reasoning brief for routine tasks. Spend more effort when the task is complex, the evidence conflicts, or a check fails. Verify the result before finishing.";
 
 async function installBalanced(ctx) {
@@ -2220,22 +2219,21 @@ async function installBalanced(ctx) {
   const providers = ["openai", PROVIDER_ID];
   const hook = await ctx.session.hook("context", (event) => {
     const { model, system } = event;
-    if (model.id !== BALANCED_MODEL || model.variant !== "balanced" || !providers.includes(model.providerID)) return;
+    if (model.variant !== "balanced" || !providers.includes(model.providerID)) return;
     if (!system.some(part => part.text === BALANCED_INSTRUCTION)) {
       system.push({ type: "text", text: BALANCED_INSTRUCTION });
     }
   });
   try {
     const transform = await ctx.model.transform(editor => {
-      for (const provider of providers) {
-        const variants = editor.get(provider, BALANCED_MODEL)?.variants;
-        if (!variants || variants.some(v => v.id === "balanced")) continue;
-        const index = variants.findIndex(v => v.id === "medium");
-        if (index < 0) continue;
+      for (const { providerID, id, variants } of editor.list()) {
+        if (!providers.includes(providerID) || !variants?.some(v => v.id === "low")) continue;
+        const medium = variants.find(v => v.id === "medium" && v.settings?.reasoningEffort === "medium");
+        if (!medium) continue;
         // Keep provider-specific Medium settings, including encrypted reasoning.
-        const next = [...variants];
-        next.splice(index, 0, { ...variants[index], id: "balanced" });
-        editor.update(provider, BALANCED_MODEL, model => { model.variants = next; });
+        const next = variants.filter(v => v.id !== "balanced");
+        next.splice(next.indexOf(medium), 0, { ...medium, id: "balanced" });
+        editor.update(providerID, id, model => { model.variants = next; });
       }
     });
     return () => Promise.all([hook.dispose(), transform?.dispose()]);

@@ -31,7 +31,7 @@ The proxy buffers streaming responses until output starts. It can retry transien
 
 The `codex` provider uses the live catalog. GPT-6.0 models, GPT-6.2 models with a GPT-6.3 counterpart and separate Fast aliases start disabled. To hide OpenCode's native Fast aliases too, merge `providers.openai.models` from [opencode.codex.json](../opencode.codex.json) into your existing config. For manual provider registration, merge the full snippet.
 
-**Balanced** on GPT-6.3 Astra uses Medium with a short instruction to keep routine reasoning brief and spend more effort on complex tasks, conflicting evidence or failed checks. It has no fixed token budget. Select it on either `openai` or `codex` with the plugin loaded.
+**Balanced** is available on `openai` and `codex` models that support Low and Medium. Desktop may list it after Max. It uses Medium with a short instruction to keep routine reasoning brief and spend more effort on complex tasks, conflicting evidence or failed checks. It has no fixed token budget.
 
 The **Ultra** reasoning variant sends `max` to OpenAI. **Fast** is independent of reasoning effort. It sends `service_tier: "priority"` on supported models for proxy and interactive ChatGPT OAuth requests. Explicit proxy tiers take precedence. The dashboard toggle starts off and persists across restarts.
 
