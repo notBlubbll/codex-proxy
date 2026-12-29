@@ -24,7 +24,7 @@ function header(env, view, v, innerW) {
     : "Tokens sent and received in this window. The proxy reports no plan quota yet.";
   // With a quota percentage the ring leads, like Prism's plan-quota header;
   // without one the token count leads and the request count takes its slot.
-  const tokens = `${fmt.fmtTokens(total)} T`;
+  const tokens = `${fmt.fmtTokens(total)}\u2009𝐓`;
   const headline = hasPct ? fmt.fmtPct(Math.min(100, hero.pct)) : tokens;
   const second = hasPct ? tokens : `${requests} request${requests === 1 ? "" : "s"}`;
   const left = ui.row({ align: "center", gap: 0, shrink: true, minW: 0, help: heroHelp }, compact([
@@ -38,7 +38,7 @@ function header(env, view, v, innerW) {
     gap(7),
     inlineDot(),
     gap(7),
-    ui.text(`Cache ${fmt.fmtPct2(v.totals.cachedPct)}`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
+    ui.text(`${fmt.fmtPct2(v.totals.cachedPct)}\u2009ℂ`, { ...MICRO, tabular: true, color: "text-faint", noWrap: true }),
     gap(7),
     inlineDot(),
     gap(7),
