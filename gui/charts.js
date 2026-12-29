@@ -25,7 +25,7 @@ function buildTiles(env, view, pal, v, innerW) {
   const bigIds = new Set(v.tileItems.map((t) => t.id).filter((id) => id !== "__other"));
   const trayPad = 3;
   const mapW = Math.max(196, innerW - trayPad * 2 - 1);
-  const mapH = innerW >= 500 ? 96 : 88;
+  const mapH = 58; // 56px inside the tile inset keeps both text rows visible.
   const rects = layoutTreemap(v.tileItems, 0, 0, mapW, mapH);
 
   const tiles = rects.map((r) => {
