@@ -13,6 +13,7 @@
   "files": [
     "index.js",
     "gui",
+    "docs",
     "opencode.codex.json",
     "README.md",
     "LICENSE"
