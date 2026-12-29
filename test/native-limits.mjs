@@ -2,6 +2,7 @@
 // setup/cleanup with OpenCode's hook and event interfaces and fake identities.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { PassThrough } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import plugin, { __test } from "../index.js";
@@ -22,14 +23,24 @@ const connections = ["a", "b", "c", "d", "e"].map(id => ({ type: "credential", m
 let active = "a", confirm = true;
 const activations = [];
 const hooks = {};
+let rpc;
+fs.writeFileSync(path.join(path.dirname(file), ".codex-models.json"), JSON.stringify({ models: [
+  { slug: "gpt-6.3-astra", service_tiers: [{ id: "priority", name: "Fast" }] },
+  { slug: "gpt-6.2-sol", additional_speed_tiers: ["fast"] },
+  { slug: "other", priority: 1 },
+] }));
 const events = new PassThrough({ objectMode: true });
 const dispose = await plugin.setup({
+  rpc: { register(schema, methods) {
+    assert.ok(schema.methods.setFastMode);
+    rpc = methods;
+  } },
   integration: {
     list: async () => ({ data: [{ id: "openai", connections }] }),
     connection: {
       active: async id => id === "openai" && connections.find(c => c.id === active),
       resolve: async ({ id }) => ({
-        type: "oauth", methodID: "chatgpt-browser", access: "mock", metadata: { email: `${id}@example.com` },
+        type: "oauth", methodID: "chatgpt-browser", access: "mock", metadata: { email: `${id}@example.com`, plan_type: id === "b" ? "plus" : "team" },
       }),
     },
   },
@@ -62,6 +73,41 @@ const emit = async (name, sessionID, data = {}) => {
 };
 const account = id => __test.statusReport().accounts.find(a => a.id === `oc-${id}`);
 try {
+  const tier = async (ref = model, options = {}) => {
+    await hooks.context({ model: ref, options });
+    return options.serviceTier;
+  };
+  assert.equal(await tier(), undefined);
+  await setImmediate();
+  const clock = Date.now;
+  const cutoff = new Date(2027, 0, 1).getTime();
+  Date.now = () => cutoff - 1;
+  assert.deepEqual(__test.statusReport().fastModels, [model.id, "gpt-6.2-sol"]);
+  assert.equal((await rpc.setFastMode({ enabled: "false" })).ok, false);
+  assert.deepEqual(await rpc.setFastMode({ enabled: true }), { ok: true, fastMode: true });
+  assert.equal(JSON.parse(fs.readFileSync(file)).fastMode, true);
+  assert.equal(JSON.parse(fs.readFileSync(file)).fastModeUntil, cutoff);
+  assert.equal(await tier(), "priority");
+  active = "b";
+  assert.equal(await tier(), undefined, "promotion skips Plus");
+  active = "a";
+  assert.equal(await tier({ ...model, id: "gpt-6.2-sol" }), "priority");
+  assert.equal(await tier(model, { serviceTier: "default" }), "default");
+  assert.equal(await tier({ ...model, id: "other" }), undefined);
+  assert.equal(await tier({ ...model, providerID: "other" }), undefined);
+  connections[0].method = "api";
+  assert.equal(await tier(), undefined);
+  connections[0].method = "oauth";
+  Date.now = () => cutoff;
+  assert.equal(await tier(), undefined, "midnight ends Fast without waiting for a refresh");
+  assert.equal(__test.statusReport().fastMode, false);
+  assert.equal((await rpc.setFastMode({ enabled: true })).ok, false, "stale promo click rejected");
+  assert.equal((await rpc.setFastMode({ enabled: true, allowExtraUsage: true })).ok, true);
+  assert.equal(await tier(), "priority");
+  assert.deepEqual(await rpc.setFastMode({ enabled: false }), { ok: true, fastMode: false });
+  Date.now = clock;
+  assert.equal(await tier(), undefined);
+  assert.equal(JSON.parse(fs.readFileSync(file)).fastMode, false);
   await Promise.all([start("one"), start("two")]);
   assert.equal((await retry("one", { type: "provider.server", status: 503 })).retry, false);
   assert.equal(activations.length, 0);

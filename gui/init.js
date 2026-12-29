@@ -33,6 +33,8 @@ module.exports = plugin.defineWindow((ctx) => {
     showAll: false,
     usage: null,
     statusReport: null,
+    savingFastMode: false,
+    confirmFastMode: false,
     series: null,
     seriesWindow: "",
     seriesMissing: false,
@@ -56,6 +58,7 @@ module.exports = plugin.defineWindow((ctx) => {
     codexLoginAccount: null,
     logoutAccount: null,
     setActiveAccount: null,
+    setFastMode: null,
     onRender: null,
   };
   const bump = () => {
@@ -137,6 +140,37 @@ module.exports = plugin.defineWindow((ctx) => {
     bump();
   }
   env.reload = () => spawn(() => refresh(true));
+
+  env.setFastMode = (enabled, promo) => spawn(async () => {
+    if (state.savingFastMode || state.closed) return;
+    if (enabled && !promo && !state.confirmFastMode) {
+      state.confirmFastMode = true;
+      bump();
+      return;
+    }
+    const allowExtraUsage = enabled && !promo && state.confirmFastMode;
+    state.confirmFastMode = false;
+    state.savingFastMode = true;
+    bump();
+    try {
+      const response = await env.Server.RpcAsync("codex.panel", "setFastMode", { enabled, allowExtraUsage });
+      const out = payload(response);
+      if (!response.ok || !out || !out.ok || out.fastMode !== enabled) {
+        throw new Error((out && out.message) || reasonOf(response));
+      }
+      if (state.statusReport) state.statusReport = { ...state.statusReport, fastMode: enabled };
+    } catch (e) {
+      const toast = env.Toast;
+      const show = toast && (toast.Show || toast.ShowAsync);
+      if (typeof show === "function") show.call(toast, { title: `Could not change Fast mode: ${e.message || e}`, variant: "error" });
+    } finally {
+      state.savingFastMode = false;
+      if (!state.closed) {
+        bump();
+        await refresh(true);
+      }
+    }
+  });
 
   // "Add account": asks the server to cache the current login and start
   // `codex login` for another ChatGPT account, then refreshes the tab.
@@ -266,6 +300,7 @@ module.exports = plugin.defineWindow((ctx) => {
     render: (view, props) => loadPage().render(env, view, props),
     onClose: () => {
       state.closed = true;
+      state.confirmFastMode = false;
       state.active = false;
       stopTimer();
     },

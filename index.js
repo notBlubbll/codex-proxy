@@ -205,6 +205,10 @@ const runtime = (globalThis.__codexProxyRuntime ||= {
 
 const accounts = (globalThis.__codexProxyAccounts ||= new Map()); // id -> Account
 const activeAccount = (globalThis.__codexProxyActiveAccount ||= { id: null }); // preferred identity for new/live sessions
+// OpenAI lists the Business promotion through Dec 31, without a time zone.
+// Save the local midnight deadline so a restart or time zone change can't extend it.
+const FAST_PROMO_END = new Date(2027, 0, 1).getTime();
+const fastMode = (globalThis.__codexProxyFastMode ||= { enabled: false, until: null });
 const quotaByEmail = (globalThis.__codexProxyQuotaByEmail ||= {}); // persisted last-known quota per account email
 const pins = (globalThis.__codexProxyPins ||= new Map()); // sessionID -> { account, ts }
 const sessions = (globalThis.__codexProxySessions ||= new Map()); // sessionID -> { last, requests, model, account }
@@ -250,6 +254,10 @@ function loadState() {
   if (!j) return;
   const now = Date.now();
   if (typeof j.activeAccount === "string" && j.activeAccount) activeAccount.id = j.activeAccount;
+  fastMode.enabled = j.fastMode === true;
+  fastMode.until = fastMode.enabled && (j.fastModeUntil !== null || Date.now() < FAST_PROMO_END)
+    ? Math.min(Number(j.fastModeUntil) || FAST_PROMO_END, FAST_PROMO_END) : null;
+  expireFastMode();
   loadSavedQuotas(j.quotas);
   if (isPlainObject(j.pins)) {
     for (const [sid, p] of Object.entries(j.pins)) {
@@ -295,13 +303,21 @@ function saveStateNow() {
   stateDirty = false;
   const now = Date.now();
   prunePins(now);
-  const out = { version: 1, updated: now, activeAccount: activeAccount.id || null, quotas: quotaByEmail, pins: {}, sessions: {} };
+  const out = { version: 1, updated: now, activeAccount: activeAccount.id || null,
+    fastMode: fastMode.enabled, fastModeUntil: fastMode.until, quotas: quotaByEmail, pins: {}, sessions: {} };
   for (const [sid, p] of pins) out.pins[sid] = { account: p.account, ts: p.ts };
   for (const [sid, s] of sessions) {
     if (now - s.last > USAGE_RETENTION_MS) continue;
     out.sessions[sid] = s;
   }
-  try { atomicWriteFile(STATE_FILE, JSON.stringify(out, null, 2) + "\n"); } catch (e) { log(`state save failed: ${e?.message || e}`); }
+  try {
+    atomicWriteFile(STATE_FILE, JSON.stringify(out, null, 2) + "\n");
+    return true;
+  } catch (e) {
+    stateDirty = true;
+    log(`state save failed: ${e?.message || e}`);
+    return false;
+  }
 }
 
 function setPin(sessionID, accountID) {
@@ -2153,6 +2169,60 @@ function catalogModelsSync() {
   return catalog.models || normalizeCatalogModels(catalogFromCacheFile() || []);
 }
 
+// Fast is a service tier on the original model. The numeric catalog priority
+// is only a sort order and says nothing about support for this tier.
+function supportsFast(model) {
+  return (Array.isArray(model?.service_tiers) && model.service_tiers.some(tier => (tier?.id ?? tier) === "priority")) ||
+    (Array.isArray(model?.additional_speed_tiers) && model.additional_speed_tiers.includes("fast"));
+}
+
+function expireFastMode() {
+  if (fastMode.enabled && fastMode.until != null && Date.now() >= fastMode.until) {
+    fastMode.enabled = false;
+    fastMode.until = null;
+    scheduleStateSave();
+  }
+}
+
+function useFastMode(id, acc) {
+  expireFastMode();
+  if (!fastMode.enabled || !acc) return false;
+  if (fastMode.until != null && !/^(team|business)$/i.test(acc.planType || acc.quota?.planType || "")) return false;
+  return supportsFast(catalogModelsSync().find(m => m.slug === id));
+}
+
+function setFastMode(enabled, allowExtraUsage) {
+  if (typeof enabled !== "boolean") return { ok: false, message: "Expected a boolean Fast mode setting." };
+  expireFastMode();
+  const promo = Date.now() < FAST_PROMO_END;
+  if (enabled && !promo && allowExtraUsage !== true) {
+    return { ok: false, message: "The Business promotion ended. Fast now uses more quota." };
+  }
+  if (enabled && !catalogModelsSync().some(supportsFast)) {
+    return { ok: false, message: "No models currently advertise Fast mode." };
+  }
+  const previous = { ...fastMode };
+  fastMode.enabled = enabled;
+  fastMode.until = enabled && promo ? FAST_PROMO_END : null;
+  stateDirty = true;
+  if (!saveStateNow()) {
+    Object.assign(fastMode, previous);
+    return { ok: false, message: "Could not save Fast mode." };
+  }
+  return { ok: true, fastMode: enabled };
+}
+
+async function installNativeFastMode(ctx) {
+  if (!ctx.session?.hook || !ctx.integration?.connection?.active) return;
+  // OpenCode lowers the semantic option for both HTTP and WebSocket requests.
+  // Scope this to interactive ChatGPT OAuth calls; never opt API keys in.
+  return ctx.session.hook("context", async (event) => {
+    if (!fastMode.enabled || event.model?.providerID !== "openai" || event.options.serviceTier != null) return;
+    const account = await activeOpenAIId(ctx).catch(() => null);
+    if (useFastMode(event.model.id, accounts.get(account))) event.options.serviceTier = "priority";
+  }, { providerID: "openai" });
+}
+
 // OpenCode validates reasoningEffort values against this fixed set. The Codex
 // catalog adds higher tiers (ultra, persistent) that OpenCode rejects with
 // "invalid_value: Invalid value: 'ultra'. Supported values are: ...". Map those
@@ -2650,6 +2720,7 @@ function panelSeriesReport(windowName = "24h", binCount = 36) {
 
 function statusReport() {
   ensureAccountsFresh();
+  expireFastMode();
   loadUsage();
   const now = Date.now();
   const today = usageRecords().filter((r) => now - r.t < 24 * 3600 * 1000);
@@ -2663,6 +2734,9 @@ function statusReport() {
   return {
     service: "codex-proxy",
     version: VERSION,
+    fastMode: fastMode.enabled,
+    fastPromoUntil: Date.now() < FAST_PROMO_END ? FAST_PROMO_END : null,
+    fastModels: catalogModelsSync().filter(supportsFast).map(m => m.slug),
     active: runtime.active,
     streams: runtime.streams.size,
     retries: runtime.retries,
@@ -3632,8 +3706,11 @@ async function handleResponses(req, res, rawBody, kind) {
 
       log(`req ${reqId} attempt ${attempt}: model=${model} account=${acc.label} stream=${wantsStream}${isChat ? " chat" : ""}`);
       activeAbort = null;
+      // Recheck the plan and deadline on each retry, including account switches.
+      const attemptBody = body.service_tier == null && useFastMode(model, acc)
+        ? { ...body, service_tier: "priority" } : body;
       const result = await runUpstreamAttempt({
-        res, acc, token, body, sessionID, model, wantsStream, chatKind: isChat, streamState, reqId,
+        res, acc, token, body: attemptBody, sessionID, model, wantsStream, chatKind: isChat, streamState, reqId,
         registerAbort: (fn) => { activeAbort = fn; },
       });
       activeAbort = null;
@@ -4166,6 +4243,7 @@ export const CodexRpc = {
     codexLogin: { input: rpcSchema, output: rpcSchema },
     logoutAccount: { input: rpcSchema, output: rpcSchema },
     setActiveAccount: { input: rpcSchema, output: rpcSchema },
+    setFastMode: { input: rpcSchema, output: rpcSchema },
     switchAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
@@ -4205,6 +4283,7 @@ export default {
           codexLogin: async (input) => jsonSafe(await codexLoginFor(input?.account || input?.id || "")),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
           setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
+          setFastMode: async (input) => setFastMode(input?.enabled, input?.allowExtraUsage),
           switchAccount: async (input) => {
             const id = input?.account || input?.id || (typeof input?.switch === "string" ? input.switch : "");
             return jsonSafe(id && id !== "next" ? await setActiveAccount(id) : await rotateActiveAccount("rpc"));
@@ -4218,6 +4297,9 @@ export default {
     refreshNativeUsage();
     ensureAccountsFresh({ force: true });
     for (const acc of accounts.values()) restorePlanCooldown(acc, Date.now());
+    const fastHook = await installNativeFastMode(ctx).catch((e) => {
+      log(`native OpenAI Fast mode hook registration failed: ${e?.message || e}`);
+    });
     const disposeLimits = await installNativeLimitHooks(ctx).catch((e) => {
       log(`native OpenAI retry hook registration failed: ${e?.message || e}`);
     });
@@ -4229,6 +4311,7 @@ export default {
       clearInterval(globalThis.__codexProxyQuotaTimer);
       globalThis.__codexProxyQuotaStamp = CODE_STAMP;
       globalThis.__codexProxyQuotaTimer = setInterval(() => {
+        expireFastMode();
         refreshAllQuotas().catch((e) => log(`periodic quota refresh failed: ${e?.message || e}`));
       }, 30_000);
       globalThis.__codexProxyQuotaTimer.unref?.();
@@ -4238,7 +4321,10 @@ export default {
     // location, so a location unload/reload disposing its plugin instance must not
     // tear down the proxy still used by other locations. The server lives on
     // globalThis and is replaced only by startServer() on an explicit code change.
-    return async () => { saveStateNow(); await disposeLimits?.(); };
+    return async () => {
+      saveStateNow();
+      await Promise.all([disposeLimits?.(), fastHook?.dispose()]);
+    };
   },
 };
 

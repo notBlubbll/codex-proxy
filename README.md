@@ -295,8 +295,16 @@ bottom:
   API-equivalent cost, average latency, first token, input/cached/uncached, output/reasoning) and a
   "Switch this session to …" action that calls `Composer.SetModel("codex", modelID)`.
 - **Recent errors** — the newest upstream failures recorded by `/status`.
-- **Accounts** — the last section of the tab, with an **Add account** button next to the identity
-  count. Each identity row shows a neutral label (`acc1`, `acc2`, … — the email is hidden and only
+- **Fast: Off / On** — beside **Add account**. Off by default, saved across restarts. When on, it requests
+  `service_tier: "priority"` for models that advertise Fast in the Codex catalog. It applies across
+  sessions to new proxy requests and interactive OpenCode `openai` requests using ChatGPT OAuth.
+  Your model ID and reasoning effort stay the same. Explicit proxy tiers and separately selected
+  Fast models still work with the button off. During the [ChatGPT Business promotion](https://developers.openai.com/codex/pricing/),
+  the button applies only to Business accounts at the Standard usage rate. It turns off automatically
+  at midnight going into January 1, 2027 (proxy host's local time). After that, enabling Fast
+  requires a second click to confirm higher quota usage across plans. Dollar estimates use base model rates.
+- **Accounts** — the last section of the tab. Each identity row shows a neutral label
+  (`acc1`, `acc2`, … — the email is hidden and only
   appears in the hover tooltip), plan/source/status, small **5h** and **Wk** usage bars (or
   **"Usage not visible due to missing Codex auth"** for unconfirmed accounts, with local token counts in the
   row), a **Codex login** button for unconfirmed accounts, a **Set active** button (or an **Active**
@@ -358,7 +366,10 @@ tools/tool_choice/reasoning_effort/response_format mapped, and Responses events 
 | `GET /health` | liveness |
 
 The desktop panel RPC surface is registered as `codex.panel` (`status`, `usage`, `series`,
-`accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`, `switchAccount`).
+`accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`, `switchAccount`,
+`setFastMode`). `setFastMode` accepts `{ "enabled": true }` or `{ "enabled": false }`.
+After the promotion, enabling it also requires `"allowExtraUsage": true`. `status` reports
+`fastMode`, the promotion deadline `fastPromoUntil` (Unix milliseconds or `null`), and `fastModels`.
 
 ## Usage, cost and stored files
 

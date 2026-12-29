@@ -109,15 +109,35 @@ function body(env, view, pal, v, innerW, padX) {
   // very bottom of the tab (the coralbricks-proxy Keys-section placement).
   const errors = ledger.buildErrors(env, view, pal, v, innerW);
   if (errors) parts.push(ui.col({ key: "sec-errors", w: "full", gap: 4 }, [sectionHeader("hdr-errors", "Recent errors"), errors]));
+  const live = state.statusReport || {};
+  const fast = live.fastMode === true;
+  const promo = !!live.fastPromoUntil;
+  const eligible = !promo || (live.accounts || []).some(a => /^(team|business)$/i.test(a.plan));
+  const available = fast || (eligible && Array.isArray(live.fastModels) && live.fastModels.length > 0);
+  const confirm = !fast && !promo && state.confirmFastMode;
+  const label = state.savingFastMode ? "Fast: …" : fast ? "Fast: On" : confirm ? "Confirm Fast" : "Fast: Off";
+  const fastBtn = ui.row({
+    key: "fast-mode", label, h: 22, px: 8, center: true, radius: 4, fill: "surface-2",
+    help: !eligible ? "The Standard-rate Fast promotion requires ChatGPT Business."
+      : !available ? "No models currently advertise Fast mode."
+      : promo ? "Business only: Fast uses Standard quota through Dec 31, 2026. Turns off at midnight local time."
+      : "Request faster responses across sessions on supported ChatGPT models. Fast can use more quota.",
+    ...(available && !state.savingFastMode ? {
+      role: "button", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18,
+      onPress: view.Handler(() => env.setFastMode(!fast, promo)),
+    } : {}),
+  }, [ui.text(label, { ...MICRO, color: !available ? "text-faint" : fast ? "status-success" : "text-chrome", noWrap: true })]);
   const addAccountBtn = ui.row(
     { key: "accounts-add", role: "button", label: "Add account", h: 22, px: 8, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: "Sign in with ChatGPT through OpenCode's Add OAuth flow to add another account", onPress: view.Handler(() => { if (env.addAccount) env.addAccount(); }) },
     [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
   );
   parts.push(ui.col({ key: "sec-accounts", w: "full", gap: 4 }, [
-    sectionHeader("hdr-accounts", "Accounts", ui.row({ gap: 8, align: "center" }, [
-      ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
+    sectionHeader("hdr-accounts", "Accounts", ui.row({ gap: 8, align: "center" }, compact([
+      innerW >= 330 && ui.text(`${v.accounts.length} ${v.accounts.length === 1 ? "identity" : "identities"}`, { ...MICRO, tabular: true, color: "text-faint" }),
+      fastBtn,
       addAccountBtn,
-    ])),
+    ]))),
+    ...(confirm ? [ui.text("Fast uses more quota. Press Confirm Fast to enable it across sessions.", { ...MICRO, color: "status-warning", wrap: true })] : []),
     ledger.buildAccounts(env, view, pal, v, innerW),
   ]));
   return page(parts);

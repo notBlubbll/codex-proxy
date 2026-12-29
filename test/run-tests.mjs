@@ -1060,6 +1060,42 @@ await test("it: terminal 400 model_not_found is forwarded without retry; in-band
   }
 });
 
+await test("it: saved Fast mode requests priority on supported models across both routes", async () => {
+  const mock = await startMock();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-fast-"));
+  const file = path.join(dir, "state.json");
+  const model = "gpt-6.3-astra";
+  fs.writeFileSync(file, JSON.stringify({ fastMode: true, fastModeUntil: null }));
+  fs.writeFileSync(path.join(dir, ".codex-models.json"), JSON.stringify({ models: [
+    { slug: model, service_tiers: [{ id: "priority" }] }, { slug: "other", priority: 1 },
+  ] }));
+  const proxy = await startProxy(mock.port, { CODEX_PROXY_STATE: file });
+  try {
+    proxy.writeAuth(codexAuthFile({ email: "fast@example.com", accountId: "acct-fast", plan: "business" }));
+    mock.state.handler = (body, _, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(makeSuccessEvents({ model: body.model, text: "ok" }).blocks.join(""));
+    };
+    for (const [route, data] of [["responses", { input: "hi" }], ["chat/completions", { messages: [{ role: "user", content: "hi" }] }]]) {
+      for (const [id, tier, expected] of [[model, undefined, "priority"], [model, "flex", "flex"], ["other", undefined, undefined]]) {
+        const r = await fetch(`${proxy.base}/v1/${route}`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: id, service_tier: tier, ...data }),
+        });
+        assert.equal(r.status, 200, await r.text());
+        const { body, headers } = mock.state.requests.at(-1);
+        assert.equal(body.model, id);
+        assert.equal(body.service_tier, expected);
+        assert.equal(headers["x-codex-routing-hint"], `model=${id}${expected ? `;tier=${expected}` : ""}`);
+      }
+    }
+  } finally {
+    await proxy.stop();
+    mock.server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 await test("it: chat preserves incomplete reasons and maps Ultra to max", async () => {
   const mock = await startMock();
   const proxy = await startProxy(mock.port);
@@ -1820,6 +1856,17 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"quota-block-fiveHour"') && rendered.includes('"quota-block-week"'), "separate 5-hour and weekly blocks");
     assert.ok(rendered.includes("$1.23 est."), "header cost");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
+    const promoEnv = envFor({ statusReport: { ...status, fastMode: false, fastModels: ["gpt-6.3-astra"], fastPromoUntil: new Date(2027, 0, 1).getTime() } }, true);
+    let promoClick;
+    promoEnv.setFastMode = (...args) => { promoClick = args; };
+    JSON.stringify(panel.render(promoEnv, view, { width: 440, active: true }), (_, node) => {
+      if (node?.key === "fast-mode") {
+        assert.match(node.help, /Standard quota through Dec 31/);
+        node.onPress();
+      }
+      return node;
+    });
+    assert.deepEqual(promoClick, [true, true]);
     assert.ok(rendered.includes('"account-active-acc-1"'), "active badge");
     assert.match(rendered, /cooling \d/, "cooling countdown");
     assert.ok(rendered.includes('"account-cooling-acc-2"') && rendered.includes("Set active becomes available in"), "disabled Set active explains cooldown");
@@ -1845,8 +1892,14 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     // A temporary RPC outage must not remove the last quota or account list.
     const init = req(path.join(guiDir, "init.js"));
     let panelDef, offline = false, finish;
-    const server = { RpcAsync: async (_, name) => {
+    let fastMode = false;
+    const server = { RpcAsync: async (_, name, input) => {
       if (offline) throw new Error("temporarily unavailable");
+      if (name === "status") return { ok: true, json: { output: { ...status, fastMode, fastModels: ["gpt-6.3-astra"] } } };
+      if (name === "setFastMode") {
+        fastMode = input.enabled;
+        return { ok: true, json: { output: { ok: true, fastMode } } };
+      }
       return { ok: true, json: { output: { status, usage, series }[name] } };
     } };
     init({
@@ -1863,6 +1916,27 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         const page = JSON.stringify(panelDef.render(view, { width: 440, active: true }));
         assert.ok(page.includes('"account-cooling-acc-2"') && page.includes("100%"));
         assert.equal(page.includes("Showing last available data"), offline);
+        if (!offline) {
+          const button = () => {
+            let props;
+            JSON.stringify(panelDef.render(view, { width: 320, active: true }), (_, node) => {
+              if (node?.key === "fast-mode") props = node;
+              return node;
+            });
+            return props;
+          };
+          assert.match(button().help, /more quota/);
+          assert.equal(button().label, "Fast: Off");
+          await button().onPress();
+          assert.equal(button().label, "Confirm Fast");
+          assert.equal(fastMode, false);
+          await button().onPress();
+          assert.equal(fastMode, true);
+          assert.equal(button().label, "Fast: On");
+          await button().onPress();
+          assert.equal(fastMode, false);
+          assert.equal(button().label, "Fast: Off");
+        }
         panelDef.onClose();
       }
     } finally { panelDef.onClose(); }
