@@ -14,9 +14,7 @@ OpenCode's native `openai` provider works on its own. The plugin adds a `codex` 
 - **Other sources:** the plugin also scans `~/.codex/auths/`, `~/.codex-proxy/accounts/`, `~/.cli-proxy-api/codex-*.json` and any extra paths configured below.
 - **Duplicate sign-ins** share one dashboard row and quota snapshot per email. **Logout** can revoke the OpenCode connection, sign out the live Codex login and remove cached copies for that identity. To remove just one managed file, use `POST /accounts` with `remove`.
 
-If a model is unavailable, check your plan and your workspace's [external access settings](https://admin.openai.com/external-access). A model can appear in the catalog even if the workspace cannot use it.
-
-If you're using the [ChatGPT Business trial offer](https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H), check eligibility and renewal terms at checkout. Cancel in workspace billing before the trial ends to avoid a renewal charge.
+See [Workspace settings](../README.md#workspace-settings) for the **All Open Source Software (OSS)** setting, model availability, Business trial terms and the workspace billing URL.
 
 ### Selection and limits
 

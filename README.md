@@ -2,9 +2,11 @@
 
 Use your ChatGPT subscription in **OpenCode V2**. The plugin adds a **Codex (ChatGPT)** model provider and a Desktop dashboard for usage, quota resets and account switching. When one account reaches its limit, the plugin switches to another account with quota left.
 
-[Quick start](#quick-start) · [Layout & preview](#layout--preview) · [Configuration and API](docs/reference.md)
+[Quick start](#quick-start) · [Workspace settings](#workspace-settings) · [Layout & preview](#layout--preview) · [Configuration and API](docs/reference.md)
 
 ## Quick start
+
+OpenCode includes ChatGPT sign-in. Install this plugin if you want the dashboard, quota tracking and automatic account switching.
 
 1. Copy this repository to `~/.config/opencode/plugins/codex-proxy/`. OpenCode discovers the plugin automatically. No build step or OpenAI API key is required.
 2. In OpenCode Desktop, approve the plugin UI and run **Codex: Show usage**. Choose **Add account** to sign in with ChatGPT. Existing OpenCode OAuth connections and `~/.codex/auth.json` are picked up automatically.
@@ -17,6 +19,32 @@ Use your ChatGPT subscription in **OpenCode V2**. The plugin adds a **Codex (Cha
 If an account shows **unconfirmed**, you can still see local token counts. Choose **Codex login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI.
 
 > **Keep the proxy local.** Any app that can reach `http://127.0.0.1:17340` can use your subscription. Keep the `accounts/` directory, runtime files and logs private.
+
+### Workspace settings
+
+If your workspace restricts Codex access, ask an organization admin to review [External access](https://admin.openai.com/external-access) and enable **All Open Source Software (OSS)** if your organization allows it. This setting applies to other open-source clients too.
+
+Workspaces inherit the organization setting. To check a specific workspace, replace `YOUR_WORKSPACE_ID` in `https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/external-access`.
+
+If you still get `model_not_found`, try another model. The catalog can list models your account or plan cannot use.
+
+<details>
+<summary><strong>Multiple accounts and other ways to sign in</strong></summary>
+
+- Choose **Add account** once for each ChatGPT account. Sign-ins with the same email share one dashboard row and quota reading. Hover over an account label to check its email.
+- **Codex login** requests additional permissions, including offline access and connector access. It saves the credential in `accounts/` so the dashboard can read your 5-hour and weekly quotas.
+- Already using Codex? Sign in through the [desktop app](https://chatgpt.com/download/) or install the [Codex CLI](https://github.com/openai/codex) with `npm install -g @openai/codex`. Run `codex login` or `codex login --device-auth`, then check `codex login status`. The plugin reads `~/.codex/auth.json` automatically.
+
+</details>
+
+<details>
+<summary><strong>ChatGPT Business trial and cancellation</strong></summary>
+
+The [Business offer](https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H) uses code `WTHH7YCT5WGTRD6H`. Check eligibility, the trial length, payment requirements and the renewal price at checkout.
+
+**Cancel before the trial ends to avoid a renewal charge.** Open your workspace's billing page by replacing `YOUR_WORKSPACE_ID` in `https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/billing`.
+
+</details>
 
 ## Layout & preview
 
