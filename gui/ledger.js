@@ -290,22 +290,25 @@ function buildAccounts(env, view, pal, v, innerW) {
             accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
             accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
           ]);
-      const besideQuota = inlineActions && (a.confirmed !== false || innerW >= 500);
-      rows.push(ui.col({ key: `account-${a.id}`, w: "full", gap: 3, py: 6 }, compact([
-        ui.row({ w: "full", px: 12, gap: 6, align: "center", help: accountHelp(a) }, compact([
+      const besideDetails = inlineActions && (a.confirmed !== false || innerW >= 500);
+      const details = ui.col({ key: `account-details-${a.id}`, gap: 3, minW: 0,
+        ...(besideDetails ? { grow: 1, shrink: true } : { w: "full" }) }, [
+        ui.row({ w: "full", gap: 6, align: "center", help: accountHelp(a) }, [
           ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
           ui.col({ gap: 1, shrink: true, minW: 0, grow: 1 }, compact([
             ui.row({ w: "full", gap: 4, align: "center" }, [
-              ui.text(`[${displayLabel}]`, { ...MICRO, weight: "semibold", color: "text-chrome", noWrap: true, shrink: false }),
+              ui.text(`[${displayLabel}]`, { ...MICRO, weight: a.active ? "semibold" : "regular", color: "text-chrome", noWrap: true, shrink: false }),
               ui.text(sub, { ...TINY, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
             ]),
             localNote && ui.text(localNote, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ])),
-        ])),
-        ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 31, pr: 12, gap: 8, justify: "between", align: "center" },
-          compact([quota, besideQuota && actions])),
-        !besideQuota && ui.row({ w: "full", pr: 12, justify: "end" }, [actions]),
-      ])));
+        ]),
+        ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 19, minH: 20, align: "center" }, [quota]),
+      ]);
+      const row = { key: `account-${a.id}`, w: "full", px: 12, py: 6 };
+      rows.push(besideDetails
+        ? ui.row({ ...row, gap: 8, align: "center" }, [details, actions])
+        : ui.col({ ...row, gap: 3 }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
     });
   }
   return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
