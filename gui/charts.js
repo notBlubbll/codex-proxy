@@ -20,8 +20,8 @@ function buildTiles(env, view, pal, v, innerW) {
   const mapW = Math.max(196, innerW - trayPad * 2 - 1);
   const count = v.tileItems.length;
   if (!count) return null;
-  const rowH = 58;
-  const columns = Math.max(1, Math.floor(mapW / 130));
+  const rowH = 42;
+  const columns = Math.max(1, Math.floor(mapW / 116));
   const rows = Math.ceil(count / columns);
   const mapH = rows * rowH;
   // Balance rows (e.g. five tiles in four columns become 3 + 2). Round the
@@ -61,15 +61,15 @@ function buildTiles(env, view, pal, v, innerW) {
       },
       [
         ui.col(
-          { pin: { left: 9, top: 7, right: 8, bottom: 7 }, justify: "between", gap: 1 },
+          { pin: { left: 6, top: 5, right: 6, bottom: 5 }, justify: "between", gap: 1 },
           [
-            ui.row({ gap: 5, align: "center", w: "full" }, [
-              ui.icon(iconName, { size: 12, color: cat.iconHex }),
-              ui.text(item.label, { size: 11, weight: "medium", lineHeight: 14, tracking: -0.02, color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
+            ui.row({ gap: 4, align: "center", w: "full" }, [
+              ui.icon(iconName, { size: 10, color: cat.iconHex }),
+              ui.text(item.label, { ...TINY, weight: "medium", color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
             ]),
             ui.row({ gap: 5, align: "end" }, [
-              ui.text(pctText, { size: 14, weight: "medium", lineHeight: 16, tracking: -0.03, tabular: true, color: "text-chrome", noWrap: true }),
-              ui.text(tokText, { ...TINY, tabular: true, color: "text-faint", noWrap: true }),
+              ui.text(pctText, { ...MICRO, weight: "medium", tabular: true, color: "text-chrome", noWrap: true }),
+              ui.text(tokText, { size: 9, lineHeight: 12, tabular: true, color: "text-muted", noWrap: true }),
             ]),
           ],
         ),

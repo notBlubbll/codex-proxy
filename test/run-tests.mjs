@@ -1926,7 +1926,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       assert.match(tiles[1].help, /27k tokens \(27%\)/);
       assert.ok(tree.includes("GPT-6.3 Astra Fast"));
     }
-    for (const [count, width, expected] of [[1, 474, [1]], [3, 474, [3]], [4, 600, [4]], [5, 600, [3, 2]], [3, 320, [2, 1]]]) {
+    for (const [count, width, expected] of [[1, 474, [1]], [3, 474, [3]], [4, 520, [4]], [5, 600, [3, 2]], [3, 320, [2, 1]]]) {
       const perModel = Object.fromEntries(Array.from({ length: count }, (_, i) => [`model-${i}`, { input: 100 * (i + 1) }]));
       const grid = panel.render(envFor({ usage: { windows: { "24h": { perModel } } } }, true), view, { width, active: true });
       const rows = new Map();
@@ -1941,6 +1941,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         return node;
       });
       assert.deepEqual([...rows.values()].map(row => row.length), expected);
+      assert.equal(tray.h, 42 * expected.length);
       for (const widths of rows.values()) {
         assert.ok(Math.max(...widths) - Math.min(...widths) <= 1);
         assert.equal(widths.reduce((sum, w) => sum + w, 0), tray.w);
