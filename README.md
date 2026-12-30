@@ -2,7 +2,7 @@
 
 Use your ChatGPT subscription in **OpenCode V2**. The plugin adds a **Codex (ChatGPT)** model provider and a Desktop dashboard for usage, quota resets and account switching. When one account reaches its limit, the plugin switches to another account with quota left.
 
-[Quick start](#quick-start) · [Workspace settings](#workspace-settings) · [Layout & preview](#layout--preview) · [Configuration and API](docs/reference.md)
+[Quick start](#quick-start) · [Workspace settings](#workspace-settings) · [Business trial and cancellation](#chatgpt-business-trial-and-cancellation) · [Layout & preview](#layout--preview) · [Configuration and API](docs/reference.md)
 
 ## Quick start
 
@@ -37,14 +37,11 @@ If you still get `model_not_found`, try another model. The catalog can list mode
 
 </details>
 
-<details>
-<summary><strong>ChatGPT Business trial and cancellation</strong></summary>
+## ChatGPT Business trial and cancellation
 
 The [Business offer](https://chatgpt.com/pricing/offers?promoCode=WTHH7YCT5WGTRD6H) uses code `WTHH7YCT5WGTRD6H`. Check eligibility, the trial length, payment requirements and the renewal price at checkout.
 
 **Cancel before the trial ends to avoid a renewal charge.** Open your workspace's billing page by replacing `YOUR_WORKSPACE_ID` in `https://admin.openai.com/workspace/YOUR_WORKSPACE_ID/billing`.
-
-</details>
 
 ## Layout & preview
 
