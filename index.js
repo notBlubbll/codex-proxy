@@ -1613,9 +1613,14 @@ const whamState = (globalThis.__codexProxyWham ||= { last: new Map() });
 
 async function refreshWhamQuota(acc) {
   if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return;
-  // Token-sharing access tokens (api.openai.com audience) cannot read wham/usage;
-  // legacy Codex OAuth credentials (file or OpenCode chatgpt-browser/headless) can.
-  if (!acc || isTokenSharingAccount(acc) || !acc.email || acc.needsLogin) return;
+  // Legacy Codex OAuth credentials (file or OpenCode chatgpt-browser/headless)
+  // and OpenCode's ChatGPT token-sharing sign-in both read wham/usage with
+  // their own access token.
+  if (!acc || !acc.email || acc.needsLogin) return;
+  const tokenSharing = isTokenSharingAccount(acc);
+  // A Codex login for the same email already reads usage. Without one, a
+  // sign-in that chatgpt.com rejects is retried with backoff (see scheduleUsageRetry).
+  if (tokenSharing && (hasLegacyCredentialFor(acc.email) || acc.usageRetryAt > Date.now())) return;
   const last = whamState.last.get(acc.id) || 0;
   if (Date.now() - last < 60_000) return;
   whamState.last.set(acc.id, Date.now());
@@ -1628,7 +1633,9 @@ async function refreshWhamQuota(acc) {
       "User-Agent": USER_AGENT_DEFAULT,
       Version: CLIENT_VERSION,
     };
-    if (acc.accountId) headers["ChatGPT-Account-ID"] = acc.accountId;
+    // Token-sharing connections store no account id; the access token's claims name it.
+    const accountId = acc.accountId || (tokenSharing ? chatgptAccountIdFromToken(token) : "");
+    if (accountId) headers["ChatGPT-Account-ID"] = accountId;
     let res = await fetch(WHAM_USAGE_URL, { headers, signal: AbortSignal.timeout(15000) });
     if (res.status === 401) {
       // Access token may have been revoked even though its JWT exp is still in the
@@ -1643,14 +1650,64 @@ async function refreshWhamQuota(acc) {
       }
     }
     if (!res.ok) {
+      if (tokenSharing) {
+        const wait = scheduleUsageRetry(acc);
+        log(`usage for ${acc.label} is not readable with the ChatGPT sign-in: HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}; retrying in ${wait} min`);
+      }
       log(`wham usage HTTP ${res.status} for ${acc.label}`);
       return;
     }
+    acc.usageFailures = 0;
+    acc.usageRetryAt = 0;
     const j = await res.json().catch(() => null);
+    const usable = !!j && typeof j === "object" && (!!j.rate_limit || !!j.plan_type);
+    // Only the account's own successful poll confirms a token-sharing account.
+    if (tokenSharing) {
+      if (usable && !acc.usageConfirmed) log(`plan usage read with the ChatGPT sign-in for ${acc.label}`);
+      // Report a response without usage data once per account, not on every poll.
+      if (!usable && !acc.usageWarned) {
+        acc.usageWarned = true;
+        const keys = j && typeof j === "object" ? Object.keys(j).slice(0, 12).join(",") : "none";
+        log(`usage response without plan data for ${acc.label} (HTTP ${res.status}, keys: ${keys}${accountId ? "" : ", no account id in token"})`);
+      }
+      if (usable) acc.usageWarned = false;
+      if (usable || !acc.usageConfirmed) acc.usageConfirmed = usable;
+    }
     captureQuotaWindows(acc, j?.rate_limit, j?.plan_type);
   } catch (e) {
     log(`wham usage fetch failed for ${acc.label}: ${e?.message || e}`);
   }
+}
+
+// A rejected ChatGPT sign-in is retried after 5 min, then doubling, up to an hour.
+function scheduleUsageRetry(acc) {
+  acc.usageConfirmed = false;
+  acc.usageFailures = (acc.usageFailures || 0) + 1;
+  const wait = Math.min(60, 5 * 2 ** Math.min(4, acc.usageFailures - 1));
+  acc.usageRetryAt = Date.now() + wait * 60_000;
+  return wait;
+}
+
+// The error body may say why chatgpt.com rejected the sign-in.
+function describeUsageError(body) {
+  const j = safeParseJson(body);
+  const detail = j?.detail?.message ?? j?.detail ?? j?.error?.message ?? j?.message;
+  return typeof detail === "string" && detail ? ` (${detail.slice(0, 160)})` : "";
+}
+
+// Same lookup as OpenCode's OpenAI integration: the account id is a claim of the
+// access token (unverified decode; the token is only ever sent back to OpenAI).
+function chatgptAccountIdFromToken(token) {
+  const claims = decodeJwtClaims(token);
+  if (!isPlainObject(claims)) return "";
+  const auth = claims["https://api.openai.com/auth"];
+  return claims.chatgpt_account_id || (isPlainObject(auth) && auth.chatgpt_account_id)
+    || (Array.isArray(claims.organizations) && isPlainObject(claims.organizations[0]) && claims.organizations[0].id) || "";
+}
+
+// A token-sharing account is confirmed once its own sign-in has read plan usage.
+function accountConfirmed(acc) {
+  return !isTokenSharingAccount(acc) || acc.usageConfirmed === true || hasLegacyCredentialFor(acc.email);
 }
 
 // Emulated Codex OAuth: the exact Codex CLI flow (client app_EMoamEEZ73f0CkXaXp7hrann,
@@ -1812,7 +1869,7 @@ async function codexLoginFor(id = "") {
 }
 
 async function refreshAllQuotas() {
-  await Promise.allSettled([...accounts.values()].filter((a) => !isTokenSharingAccount(a) && !a.needsLogin).map((a) => refreshWhamQuota(a)));
+  await Promise.allSettled([...accounts.values()].filter((a) => !a.needsLogin).map((a) => refreshWhamQuota(a)));
   await maybeRotateActiveFromQuota("quota");
 }
 
@@ -2013,9 +2070,9 @@ function localUsageFor(acc) {
 function accountSummary(acc) {
   const isOpenCode = acc.format === "opencode";
   // "Confirmed" = we have a credential that can read real plan quota (a legacy
-  // Codex login for the same email, or the account itself is a Codex login).
-  // Unconfirmed token-sharing accounts use local usage instead of stale quota.
-  const confirmed = !isTokenSharingAccount(acc) || hasLegacyCredentialFor(acc.email);
+  // Codex login for the same email, the account itself is a Codex login, or its
+  // own ChatGPT sign-in has read usage). Unconfirmed accounts use local usage.
+  const confirmed = accountConfirmed(acc);
   const q = confirmed && acc.quota ? acc.quota : {};
   const primary = !isOpenCode && path.resolve(acc.file) === PRIMARY_AUTH_FILE;
   const cached = !isOpenCode && isManagedIdentityFile(acc.file);
@@ -4378,6 +4435,10 @@ export const __test = {
   opencodeCostFor,
   isDefaultDisabledModel,
   quotaExhausted,
+  chatgptAccountIdFromToken,
+  accountConfirmed,
+  scheduleUsageRetry,
+  describeUsageError,
   PRICING,
   stableUuid,
   parseAccountFile,

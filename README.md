@@ -16,7 +16,7 @@ OpenCode includes ChatGPT sign-in. Install this plugin if you want the dashboard
    opencode run -m codex/gpt-5.6-luna "hello"
    ```
 
-If an account shows **unconfirmed**, you can still see local token counts. Choose **Codex login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI.
+Accounts added through **Add account** read their 5-hour and weekly usage with that sign-in. If a row still shows **unconfirmed**, you can see local token counts, or choose **Codex login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI.
 
 > **Keep the proxy local.** Any app that can reach `http://127.0.0.1:17340` can use your subscription. Keep the `accounts/` directory, runtime files and logs private.
 

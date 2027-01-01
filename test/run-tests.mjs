@@ -242,6 +242,31 @@ await test("error classification: in-band + HTTP", () => {
   assert.equal(f503.retryable, true);
 });
 
+await test("token-sharing accounts read plan usage with their own sign-in", () => {
+  // OpenCode's token-sharing connections store no account id: it is a claim of the access token.
+  const jwt = (claims) => `header.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.signature`;
+  assert.equal(T.chatgptAccountIdFromToken(jwt({ chatgpt_account_id: "acct-top" })), "acct-top");
+  assert.equal(T.chatgptAccountIdFromToken(jwt({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-nested" } })), "acct-nested");
+  assert.equal(T.chatgptAccountIdFromToken(jwt({ organizations: [{ id: "org-1" }, { id: "org-2" }] })), "org-1");
+  assert.equal(T.chatgptAccountIdFromToken(jwt({ email: "person@example.com" })), "");
+  for (const bad of ["", "abc", "a.b.c"]) assert.equal(T.chatgptAccountIdFromToken(bad), "", bad);
+  const sharing = { format: "opencode", opencodeMethod: "chatgpt-token-sharing", email: "nobody-token-sharing@example.com" };
+  assert.equal(T.accountConfirmed(sharing), false, "unconfirmed until its own sign-in reads usage");
+  assert.equal(T.accountConfirmed({ ...sharing, usageConfirmed: true }), true);
+  assert.equal(T.accountConfirmed({ ...sharing, usageConfirmed: false }), false);
+  assert.equal(T.accountConfirmed({ format: "opencode", opencodeMethod: "chatgpt-browser", email: "nobody-browser@example.com" }), true);
+  assert.equal(T.accountConfirmed({ format: "json", file: "auth.json" }), true);
+  // A rejected sign-in is retried with backoff instead of on every poll.
+  const failing = { usageConfirmed: true };
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 9].map(() => T.scheduleUsageRetry(failing)), [5, 10, 20, 40, 60, 60, 60]);
+  assert.equal(failing.usageConfirmed, false);
+  assert.ok(Math.abs(failing.usageRetryAt - Date.now() - 60 * 60_000) < 1000);
+  assert.equal(T.describeUsageError('{"detail":"Unauthorized"}'), " (Unauthorized)");
+  assert.equal(T.describeUsageError('{"detail":{"message":"Missing account","code":"x"}}'), " (Missing account)");
+  assert.equal(T.describeUsageError('{"error":{"message":"Nope"}}'), " (Nope)");
+  assert.equal(T.describeUsageError("<html>cloudflare</html>"), "");
+});
+
 await test("modelDisplayInfo maps catalog entries", () => {
   const info = T.modelDisplayInfo({
     slug: "gpt-5.6-luna", display_name: "GPT-5.6-Luna", context_window: 272000, default_reasoning_level: "medium",

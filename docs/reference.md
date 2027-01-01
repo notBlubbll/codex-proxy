@@ -8,7 +8,7 @@ OpenCode's native `openai` provider works on its own. The plugin adds a `codex` 
 
 ### Sign-in and storage
 
-- **Add account** starts OpenCode's ChatGPT OAuth flow. OpenCode stores and refreshes the connection. If that flow is unavailable, the plugin can fall back to Codex sign-in.
+- **Add account** starts OpenCode's ChatGPT OAuth flow. OpenCode stores and refreshes the connection, and the plugin reads plan usage with that sign-in. If that flow is unavailable, the plugin can fall back to Codex sign-in.
 - **Codex login** opens a separate browser authorization for the selected account. It requests Codex permissions, including offline access and connector read/invoke scopes. The local callback uses port `1455` or `1457`. The resulting credential is saved in `accounts/` and lets the plugin read plan usage.
 - **Existing Codex login:** sign in with the desktop app or run `codex login` in the [Codex CLI](https://github.com/openai/codex). The plugin reads `~/.codex/auth.json` and ignores API-key logins. Changing accounts in Codex caches the previous identity. File-based token refresh writes updated tokens back to the source file.
 - **Other sources:** the plugin also scans `~/.codex/auths/`, `~/.codex-proxy/accounts/`, `~/.cli-proxy-api/codex-*.json` and any extra paths configured below.
