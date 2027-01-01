@@ -1638,6 +1638,8 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
   // sign-in that chatgpt.com rejected is retried with backoff (see
   // scheduleUsageRetry); a pasted browser cookie keeps polling meanwhile.
   if (tokenSharing && hasLegacyCredentialFor(acc.email)) return;
+  // Usage the signed-in browser tab sends is fresher than any poll.
+  if (!force && Date.now() - (acc.usageFedAt || 0) < 3 * 60_000) return;
   if (!force && !cookie && acc.usageRetryAt > Date.now()) return;
   const last = whamState.last.get(acc.id) || 0;
   if (!force && Date.now() - last < 60_000) return;
@@ -1761,23 +1763,72 @@ async function rejectsAuthorizeUrl(url) {
   }
 }
 
-// Saves a cookie pasted from a chatgpt.com tab and reads usage with it right away.
-async function setBrowserCookie(id, raw) {
+// Saves a cookie pasted from a chatgpt.com tab, or usage the page script
+// fetched inside that tab, and reads usage with them right away.
+async function setBrowserCookie(id, raw, usage) {
   ensureAccountsFresh();
-  let acc = accounts.get(id);
-  const email = String(id || "").trim().toLowerCase();
-  if (!acc && email) acc = [...accounts.values()].find((a) => String(a.email || "").toLowerCase() === email) || null;
-  if (!acc) return { ok: false, error: "not_found", message: "Choose the account the cookie belongs to." };
+  // The page script sends the usage it fetched in the signed-in tab. ChatGPT's
+  // session cookie is HttpOnly, so the tab itself is the only thing that can
+  // read usage; its response names the account by email.
+  const feed = isPlainObject(usage) ? usage : null;
+  const email = String((feed && feed.email) || "").trim().toLowerCase();
+  let targets = accounts.has(id) ? [accounts.get(id)] : [];
+  if (!targets.length && email) targets = [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === email);
+  if (!targets.length) {
+    return { ok: false, error: "not_found", message: feed
+      ? `Usage arrived for ${maskEmail(email) || "an account"}, but no account with that email is known. Add it with Add account first.`
+      : "Choose the account the cookie belongs to." };
+  }
   const cookie = sanitizeBrowserCookie(raw);
-  if (!cookie) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
-  browserCookies[acc.id] = { cookie, savedAt: Date.now() };
+  if (!cookie && !feed) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
+  const fed = feed ? targets.filter((acc) => applyBrowserUsage(acc, feed)) : [];
+  for (const acc of targets) {
+    if (cookie) browserCookies[acc.id] = { cookie, savedAt: Date.now() };
+    acc.usageWarned = false;
+  }
   scheduleStateSave();
-  await refreshWhamQuota(acc, { force: true });
+  // Usage the tab already sent is fresher than any poll; only poll without it.
+  if (!fed.length) for (const acc of targets) await refreshWhamQuota(acc, { force: true });
+  const acc = targets.find(isTokenSharingAccount) || targets[0];
   const quota = accountSummary(acc).quota;
   return {
     ok: true, account: acc.id, quota,
-    message: quota ? "Usage read with the browser cookie. The dashboard updates within a minute." : "Cookie saved, but usage is not readable yet. Copy a fresher cookie from a chatgpt.com tab signed in as this account.",
+    message: quota ? "Usage read with the browser. The dashboard updates within a minute." : "Cookie saved, but usage is not readable yet. Run the page script in a chatgpt.com tab signed in as this account, or paste a fresher cookie.",
   };
+}
+
+// Usage fetched inside the signed-in chatgpt.com tab is as good as a poll.
+function applyBrowserUsage(acc, feed) {
+  if (!isPlainObject(feed) || (!feed.rate_limit && !feed.plan_type)) return false;
+  if (isTokenSharingAccount(acc)) acc.usageConfirmed = true;
+  acc.usageFailures = 0;
+  acc.usageRetryAt = 0;
+  acc.usageFedAt = Date.now();
+  captureQuotaWindows(acc, feed.rate_limit, feed.plan_type);
+  return true;
+}
+
+// Runs in a chatgpt.com tab: sends the usage it fetches there, and the cookies
+// a page can read, to the plugin once a minute while the tab stays open.
+function browserFeedScript(target) {
+  const plugin = JSON.stringify(new URL("/cookie", target).origin + "/cookie");
+  return `(() => {
+  const plugin = ${plugin};
+  const send = async () => {
+    let usage = null;
+    try {
+      const res = await fetch("/backend-api/wham/usage", { credentials: "include" });
+      usage = res.ok ? await res.json() : { http: res.status };
+    } catch (e) { usage = { error: String((e && e.message) || e) }; }
+    try {
+      await fetch(plugin, { method: "POST", mode: "no-cors", body: JSON.stringify({ cookie: document.cookie, usage }) });
+    } catch (e) { console.warn("codex-proxy: cannot reach", plugin, e); }
+  };
+  clearInterval(window.__codexProxyFeed);
+  window.__codexProxyFeed = setInterval(send, 60000);
+  send();
+  console.log("codex-proxy: sending usage from this tab every minute. Run clearInterval(window.__codexProxyFeed) to stop.");
+})();`;
 }
 
 function cookiePageUrl(accountID = "") {
@@ -1794,6 +1845,7 @@ function openCookiePage(accountID = "") {
 // The local page the Cookie button opens: pick an account, paste, read usage.
 function cookiePageHtml(accountID) {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const script = browserFeedScript(cookiePageUrl());
   const options = visibleAccounts().map((a) => `<option value="${esc(a.id)}"${a.id === accountID ? " selected" : ""}>${esc(a.label)} — ${esc(a.plan || "plan unknown")}${a.confirmed === false ? " (unconfirmed)" : ""}${a.browserCookie ? " (cookie saved)" : ""}</option>`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>codex-proxy: browser cookie</title>
 <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5}textarea{width:100%;box-sizing:border-box;height:110px;font:12px monospace}button{padding:6px 14px}#out{white-space:pre-wrap}</style></head>
@@ -1803,6 +1855,19 @@ function cookiePageHtml(accountID) {
 <p><label>Cookie header<br><textarea id="cookie" placeholder="oai-did=…; __Secure-next-auth.session-token.0=…; …"></textarea></label></p>
 <p><button id="save" onclick="save()">Save and read usage</button></p>
 <p id="out"></p>
+<h3>Or let the ChatGPT tab do it</h3>
+<p>ChatGPT keeps its sign-in cookie hidden from page scripts. The more reliable way is a small script that runs inside the signed-in chatgpt.com tab: it reads the usage there and sends it to this plugin every minute while the tab stays open.</p>
+<ol><li>Open a chatgpt.com tab signed in as the account, press <b>F12</b> and choose <b>Console</b>.</li><li>Paste the script below and press <b>Enter</b>. If the browser warns about pasting, type <code>allow pasting</code> first.</li></ol>
+<p><textarea id="script" readonly style="height:190px">${esc(script)}</textarea></p>
+<p><button id="copy" onclick="copyScript()">Copy script</button> <span id="copied"></span></p>
+<script>
+async function copyScript() {
+  const text = document.getElementById("script").value;
+  const note = document.getElementById("copied");
+  try { await navigator.clipboard.writeText(text); note.textContent = "Copied. Paste it into the chatgpt.com console."; }
+  catch (e) { const box = document.getElementById("script"); box.select(); document.execCommand("copy"); note.textContent = "Copied. Paste it into the chatgpt.com console."; }
+}
+</script>
 <script>
 async function save() {
   const out = document.getElementById("out");
@@ -4142,7 +4207,7 @@ async function handleRequest(req, res) {
   if (method === "POST" && p === "/cookie") {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
-    return sendJson(res, 200, await setBrowserCookie(String(j.account || j.id || ""), j.cookie ?? j));
+    return sendJson(res, 200, await setBrowserCookie(String(j.account || j.id || ""), j.cookie ?? j, j.usage));
   }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
@@ -4608,6 +4673,7 @@ export const __test = {
   scheduleUsageRetry,
   describeUsageError,
   sanitizeBrowserCookie,
+  browserFeedScript,
   PRICING,
   stableUuid,
   parseAccountFile,
