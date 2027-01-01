@@ -8,6 +8,32 @@ const { LINE, LINE_MED, MICRO, TINY, FAMILY_ICON, compact, rText } = require("./
 
 const VISIBLE_ROWS = 6;
 
+// The Accounts card shows up to four rows and scrolls the rest natively. Row
+// heights mirror the row layout in buildAccounts so the cap follows wrapping.
+const ACCOUNT_ROWS_VISIBLE = 4;
+const ACCOUNT_SEPARATOR_H = 0.5;
+const ACCOUNT_ROW_PY = 6;
+const ACCOUNT_ROW_GAP = 3;
+const ACCOUNT_ACTIONS_H = 20;
+const ACCOUNT_QUOTA_H = 20;
+const ACCOUNT_EMPTY_H = 28;
+
+function accountRowHeight(a, besideDetails) {
+  const labelH = MICRO.lineHeight + (a.confirmed === false ? 1 + TINY.lineHeight : 0);
+  const detailsH = labelH + ACCOUNT_ROW_GAP + ACCOUNT_QUOTA_H;
+  const contentH = besideDetails
+    ? Math.max(detailsH, ACCOUNT_ACTIONS_H)
+    : detailsH + ACCOUNT_ROW_GAP + ACCOUNT_ACTIONS_H;
+  return ACCOUNT_ROW_PY * 2 + contentH;
+}
+
+// Cap the list at its first four rows; short lists keep their natural height.
+function accountListMaxHeight(rowHeights) {
+  const shown = rowHeights.slice(0, ACCOUNT_ROWS_VISIBLE);
+  if (!shown.length) return ACCOUNT_EMPTY_H;
+  return shown.reduce((sum, h) => sum + h, 0) + (shown.length - 1) * ACCOUNT_SEPARATOR_H;
+}
+
 function barWidth(innerW) {
   return Math.max(44, Math.min(116, Math.round(innerW * (innerW >= 420 ? 0.22 : 0.16))));
 }
@@ -230,8 +256,9 @@ function accountInlineBar(key, label, w, barW) {
 
 function buildAccounts(env, view, pal, v, innerW) {
   const rows = [];
+  const rowHeights = [];
   if (!v.accounts.length) {
-    rows.push(ui.row({ key: "accounts-none", w: "full", h: 28, px: 12, align: "center" }, [
+    rows.push(ui.row({ key: "accounts-none", w: "full", h: ACCOUNT_EMPTY_H, px: 12, align: "center" }, [
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
     ]));
   } else {
@@ -274,8 +301,8 @@ function buildAccounts(env, view, pal, v, innerW) {
         { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${hoverLabel})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
-      if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: 0.5, fill: "border-weak" }));
-      const actions = ui.row({ key: `account-actions-${a.id}`, gap: 6, shrink: false, align: "center" },
+      if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
+      const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
         compact([codexLoginBtn, setActiveBtn, logoutBtn]));
       const quota = a.confirmed === false
         ? ui.text("Usage not visible due to missing Codex auth", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
@@ -284,7 +311,8 @@ function buildAccounts(env, view, pal, v, innerW) {
             accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
           ]);
       const besideDetails = inlineActions && (a.confirmed !== false || innerW >= 500);
-      const details = ui.col({ key: `account-details-${a.id}`, gap: 3, minW: 0,
+      rowHeights.push(accountRowHeight(a, besideDetails));
+      const details = ui.col({ key: `account-details-${a.id}`, gap: ACCOUNT_ROW_GAP, minW: 0,
         ...(besideDetails ? { grow: 1, shrink: true } : { w: "full" }) }, [
         ui.row({ w: "full", gap: 6, align: "center", help: accountHelp(a) }, [
           ui.icon(bad ? "warning" : "lock", { size: 13, color: bad ? "icon-weak" : busy ? "status-success" : "icon-weak" }),
@@ -296,15 +324,24 @@ function buildAccounts(env, view, pal, v, innerW) {
             localNote && ui.text(localNote, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ])),
         ]),
-        ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 19, minH: 20, align: "center" }, [quota]),
+        ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 19, minH: ACCOUNT_QUOTA_H, align: "center" }, [quota]),
       ]);
-      const row = { key: `account-${a.id}`, w: "full", px: 12, py: 6 };
+      const row = { key: `account-${a.id}`, w: "full", px: 12, py: ACCOUNT_ROW_PY, shrink: false };
       rows.push(besideDetails
         ? ui.row({ ...row, gap: 8, align: "center" }, [details, actions])
-        : ui.col({ ...row, gap: 3 }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
+        : ui.col({ ...row, gap: ACCOUNT_ROW_GAP }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
     });
   }
-  return ui.col({ w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, rows);
+  return ui.col({ key: "accounts-list", w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, [
+    ui.col({
+      key: "accounts-scroll",
+      w: "full",
+      maxH: accountListMaxHeight(rowHeights),
+      minH: 0,
+      shrink: true,
+      scrollY: true,
+    }, rows),
+  ]);
 }
 
 function buildErrors(env, view, pal, v, innerW) {

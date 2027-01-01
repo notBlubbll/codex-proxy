@@ -2086,6 +2086,72 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       ["[acc2]", "regular", "plus · cached · idle"],
     ]);
     assert.deepEqual(accountRows, [["account-details-acc-2", "account-actions-acc-2"]]);
+    // Long account lists scroll inside the Accounts card, capped at about four
+    // rows, while the heading and toolbar stay outside the scroll.
+    const manyAccounts = Array.from({ length: 6 }, (_, i) => ({
+      id: `acc-${i + 1}`,
+      label: `user${i + 1}@example.com`,
+      plan: "plus",
+      source: i === 0 ? "auth.json" : `user${i + 1}.json`,
+      sourceKind: i === 0 ? "codex-login" : "cached-identity",
+      primary: i === 0,
+      cached: i > 0,
+      active: i === 0,
+      needsLogin: false,
+      cooling: false,
+      quota: { primaryUsedPercent: 10 + i, secondaryUsedPercent: 20 + i, primaryResetAt: now + 3600e3, secondaryResetAt: now + 86400e3 },
+      liveSessions: 0,
+      cooldownUntil: 0,
+    }));
+    const accountListOf = (width, report) => {
+      const tree = panel.render(envFor({ statusReport: report }, true), view, { width, active: true });
+      const info = { scroll: null, count: 0, toolbar: [], inside: [] };
+      const visit = (node, inScroll) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) { for (const child of node) visit(child, inScroll); return; }
+        const props = node.kind ? ((node.args && node.args[0]) || {}) : null;
+        const isAccountScroll = props && props.key === "accounts-scroll";
+        if (isAccountScroll) { info.scroll = props; info.count++; }
+        if (props && ["hdr-accounts", "fast-mode", "accounts-add"].includes(props.key)) info.toolbar.push([props.key, inScroll]);
+        if (inScroll && props && props.key) info.inside.push(props.key);
+        const children = node.kind && Array.isArray(node.args && node.args[1]) ? node.args[1] : [];
+        for (const child of children) visit(child, inScroll || isAccountScroll);
+      };
+      visit(tree, false);
+      return info;
+    };
+    const manyStatus = { ...status, accounts: manyAccounts };
+    const wideList = accountListOf(440, manyStatus);
+    assert.ok(wideList.scroll, "Accounts list has its own native scroll container");
+    assert.equal(wideList.count, 1);
+    assert.equal(wideList.scroll.key, "accounts-scroll");
+    assert.equal(wideList.scroll.scrollY, true);
+    assert.equal(wideList.scroll.w, "full");
+    assert.equal(wideList.scroll.minH, 0);
+    assert.equal(wideList.scroll.maxH, 4 * 49 + 3 * 0.5);
+    assert.deepEqual(wideList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
+    for (let i = 1; i <= 6; i++) assert.ok(wideList.inside.includes(`account-acc-${i}`));
+    const shortList = accountListOf(440, { ...status, accounts: status.accounts.slice(0, 2) });
+    assert.equal(shortList.scroll.key, "accounts-scroll");
+    assert.equal(shortList.scroll.scrollY, true);
+    assert.equal(shortList.scroll.maxH, 2 * 49 + 0.5);
+    assert.ok(shortList.inside.includes("account-acc-2"));
+    const emptyList = accountListOf(440, { ...status, accounts: [] });
+    assert.equal(emptyList.scroll.key, "accounts-scroll");
+    assert.equal(emptyList.scroll.maxH, 28);
+    assert.ok(emptyList.inside.includes("accounts-none"));
+    const narrowList = accountListOf(320, manyStatus);
+    assert.equal(narrowList.scroll.key, "accounts-scroll");
+    assert.equal(narrowList.scroll.scrollY, true);
+    assert.equal(narrowList.scroll.maxH, 4 * 72 + 3 * 0.5);
+    assert.deepEqual(narrowList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
+    assert.ok(narrowList.inside.includes("account-acc-6"));
+    const narrowShort = accountListOf(320, { ...status, accounts: status.accounts.slice(0, 1) });
+    assert.equal(narrowShort.scroll.key, "accounts-scroll");
+    assert.equal(narrowShort.scroll.maxH, 72);
+    const narrowUnconfirmed = accountListOf(320, { ...unconfirmedStatus, accounts: [unconfirmedStatus.accounts[0]] });
+    assert.equal(narrowUnconfirmed.scroll.key, "accounts-scroll");
+    assert.equal(narrowUnconfirmed.scroll.maxH, 85);
     assert.ok(rendered.includes('"[acc1]"') && rendered.includes('"[acc2]"'));
     assert.ok(!rendered.includes('"text","args":["acc1"'));
     assert.equal(v.accounts[0].active, true);
