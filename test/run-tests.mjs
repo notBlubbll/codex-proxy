@@ -274,6 +274,11 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   assert.equal(T.sanitizeBrowserCookie({ cookie: pairs }), pairs);
   assert.equal(T.sanitizeBrowserCookie("Cookie: just-a-word"), "");
   assert.equal(T.sanitizeBrowserCookie("x".repeat(20000)), "");
+  // A request copied with "Copy as fetch" carries both the cookie and the token.
+  const snippet = 'fetch("https://chatgpt.com/backend-api/wham/usage", { "headers": { "authorization": "Bearer eyJh.eyJi.eyJz", "cookie": "oai-did=d1; _account=a1" }, "method": "GET" })';
+  assert.equal(T.sanitizeBrowserCookie(snippet), "oai-did=d1; _account=a1");
+  assert.equal(T.pastedBearer(snippet), "eyJh.eyJi.eyJz");
+  assert.equal(T.pastedBearer('{"headers":{"cookie":"oai-did=d1"}}'), "");
   // The page script runs inside the signed-in chatgpt.com tab and copies what it reads.
   const script = T.browserFeedScript();
   assert.ok(script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"') && script.includes("document.cookie"), "script reads usage with the tab's session");

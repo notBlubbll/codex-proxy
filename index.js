@@ -1757,6 +1757,13 @@ function browserUsageHeaders(cookie, accountId, token = "") {
   return headers;
 }
 
+// A request copied with "Copy as fetch" also carries the token the tab used.
+function pastedBearer(raw) {
+  if (typeof raw !== "string") return "";
+  const m = /["']authorization["']\s*:\s*["']Bearer\s+([\w-]+\.[\w-]+\.[\w-]+)["']/i.exec(raw);
+  return m ? m[1] : "";
+}
+
 // auth.openai.com answers an unregistered callback address with an
 // invalid_authorize_client error; a registered one redirects to the sign-in.
 async function rejectsAuthorizeUrl(url) {
@@ -1789,6 +1796,7 @@ async function setBrowserCookie(id, raw, usage, token = "") {
       if (typeof parsed.token === "string" && parsed.token.trim()) bearer = parsed.token.trim();
     }
   }
+  if (!bearer) bearer = pastedBearer(raw);
   // Usage names its account by email: apply it there, never to a row chosen by hand.
   const key = String((feed && feed.email) || "").trim().toLowerCase();
   let targets = key ? [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === key) : [];
@@ -4776,6 +4784,7 @@ export const __test = {
   scheduleUsageRetry,
   describeUsageError,
   sanitizeBrowserCookie,
+  pastedBearer,
   browserFeedScript,
   PRICING,
   stableUuid,
