@@ -8,9 +8,9 @@ const { LINE, LINE_MED, MICRO, TINY, FAMILY_ICON, compact, rText } = require("./
 
 const VISIBLE_ROWS = 6;
 
-// The Accounts card shows up to four rows and scrolls the rest natively. Row
+// The Accounts card shows up to six rows and scrolls the rest natively. Row
 // heights mirror the row layout in buildAccounts so the cap follows wrapping.
-const ACCOUNT_ROWS_VISIBLE = 4;
+const ACCOUNT_ROWS_VISIBLE = 6;
 const ACCOUNT_SEPARATOR_H = 0.5;
 const ACCOUNT_ROW_PY = 6;
 const ACCOUNT_ROW_GAP = 3;

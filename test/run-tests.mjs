@@ -277,7 +277,8 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   // The page script runs inside the signed-in chatgpt.com tab and copies what it reads.
   const script = T.browserFeedScript();
   assert.ok(script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"') && script.includes("document.cookie"), "script reads usage with the tab's session");
-  assert.ok(script.includes("navigator.clipboard.writeText(latest)") && script.includes("codexProxy: true") && script.includes("window.__codexProxyFeed = setInterval"), "script copies a marked text and keeps it current");
+  assert.ok(script.includes("document.execCommand(\"copy\")") && script.includes("navigator.clipboard.writeText(text.value)") && script.includes("codexProxy: true") && script.includes("window.__codexProxyFeed = setInterval"), "script copies right inside the click and keeps the text current");
+  assert.ok(script.includes('"chatgpt-account-id"') && script.includes('const hint = "";') && T.browserFeedScript("acct-1").includes('const hint = "acct-1";'), "workspace requests name their account");
   assert.ok(!script.includes("127.0.0.1"), "chatgpt.com may block requests to the proxy, so the script only copies");
 });
 
@@ -2130,7 +2131,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
       ["[acc2]", "regular", "plus · cached · idle"],
     ]);
     assert.deepEqual(accountRows, [["account-details-acc-2", "account-actions-acc-2"]]);
-    // Long account lists scroll inside the Accounts card, capped at about four
+    // Long account lists scroll inside the Accounts card, capped at about six
     // rows, while the heading and toolbar stay outside the scroll.
     const manyAccounts = Array.from({ length: 6 }, (_, i) => ({
       id: `acc-${i + 1}`,
@@ -2172,7 +2173,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(wideList.scroll.scrollY, true);
     assert.equal(wideList.scroll.w, "full");
     assert.equal(wideList.scroll.minH, 0);
-    assert.equal(wideList.scroll.maxH, 4 * 49 + 3 * 0.5);
+    assert.equal(wideList.scroll.maxH, 6 * 49 + 5 * 0.5);
     assert.deepEqual(wideList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
     for (let i = 1; i <= 6; i++) assert.ok(wideList.inside.includes(`account-acc-${i}`));
     const shortList = accountListOf(440, { ...status, accounts: status.accounts.slice(0, 2) });
@@ -2187,7 +2188,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const narrowList = accountListOf(320, manyStatus);
     assert.equal(narrowList.scroll.key, "accounts-scroll");
     assert.equal(narrowList.scroll.scrollY, true);
-    assert.equal(narrowList.scroll.maxH, 4 * 72 + 3 * 0.5);
+    assert.equal(narrowList.scroll.maxH, 6 * 72 + 5 * 0.5);
     assert.deepEqual(narrowList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
     assert.ok(narrowList.inside.includes("account-acc-6"));
     const narrowShort = accountListOf(320, { ...status, accounts: status.accounts.slice(0, 1) });

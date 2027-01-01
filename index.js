@@ -1826,56 +1826,70 @@ function applyBrowserUsage(acc, feed) {
 // from page scripts, and its Content Security Policy can block requests to the
 // proxy, so the script reads the usage there, shows it in a small panel, keeps
 // it current once a minute and copies it, with the cookies a page can read,
-// for the cookie page.
-function browserFeedScript() {
+// for the cookie page. `hint` is the account id the plugin already knows.
+function browserFeedScript(hint = "") {
   return `(() => {
+  const hint = ${JSON.stringify(String(hint || ""))};
+  const cookie = (name) => (new RegExp("(?:^|;\\s*)" + name + "=([^;]*)").exec(document.cookie) || [])[1] || "";
+  const id = hint || cookie("_account");
+  const device = cookie("oai-did");
   const read = async () => {
-    try {
-      const res = await fetch("/backend-api/wham/usage", { credentials: "include" });
-      return res.ok ? await res.json() : { http: res.status };
-    } catch (e) { return { error: String((e && e.message) || e) }; }
+    let last = null;
+    // A workspace request names its account, as the ChatGPT page itself does.
+    for (const extra of id ? [{ "chatgpt-account-id": id }, {}] : [{}]) {
+      try {
+        const headers = { accept: "*/*", "oai-language": "en-US", ...(device ? { "oai-did": device, "oai-device-id": device } : {}), ...extra };
+        const res = await fetch("/backend-api/wham/usage", { credentials: "include", headers });
+        if (res.ok) return await res.json();
+        last = { http: res.status, account: extra["chatgpt-account-id"] ? "workspace" : "default" };
+      } catch (e) { last = { error: String((e && e.message) || e) }; }
+    }
+    return last;
   };
   document.getElementById("codex-proxy-box")?.remove();
   clearInterval(window.__codexProxyFeed);
   const box = document.createElement("div");
   box.id = "codex-proxy-box";
-  Object.assign(box.style, { position: "fixed", right: "16px", bottom: "16px", zIndex: 2147483647, padding: "12px", background: "#fff", color: "#111", border: "1px solid #999", borderRadius: "8px", fontFamily: "system-ui,sans-serif", fontSize: "13px", boxShadow: "0 2px 12px #0004", maxWidth: "380px" });
+  Object.assign(box.style, { position: "fixed", right: "16px", bottom: "16px", zIndex: 2147483647, padding: "12px", background: "#fff", color: "#111", border: "1px solid #999", borderRadius: "8px", fontFamily: "system-ui,sans-serif", fontSize: "13px", boxShadow: "0 2px 12px #0004" });
   const note = document.createElement("div");
-  Object.assign(note.style, { margin: "6px 0" });
+  Object.assign(note.style, { margin: "6px 0", maxWidth: "380px" });
+  const text = document.createElement("textarea");
+  text.readOnly = true;
+  Object.assign(text.style, { width: "360px", height: "80px", font: "11px monospace" });
   const copy = document.createElement("button");
   copy.textContent = "Copy usage for codex-proxy";
   const stop = document.createElement("button");
   stop.textContent = " ×";
   stop.title = "Stop";
   Object.assign(stop.style, { float: "right", cursor: "pointer" });
-  box.append(stop, copy, note);
+  box.append(stop, copy, note, text);
   document.body.append(box);
-  let latest = "", auto = false;
+  let auto = false, own = false;
   const refresh = async () => {
     const usage = await read();
-    latest = JSON.stringify({ codexProxy: true, cookie: document.cookie, usage });
+    text.value = JSON.stringify({ codexProxy: true, cookie: document.cookie, usage });
     const w = (usage && usage.rate_limit) || {};
     note.textContent = usage && usage.plan_type
       ? usage.email + " · " + usage.plan_type + " · 5-hour " + (w.primary_window ? w.primary_window.used_percent : "?") + "% · weekly " + (w.secondary_window ? w.secondary_window.used_percent : "?") + "%"
       : "Usage not read: " + JSON.stringify(usage).slice(0, 160);
   };
-  const copyNow = async () => {
-    try { await navigator.clipboard.writeText(latest); }
-    catch (e) {
-      const t = document.createElement("textarea");
-      t.value = latest; document.body.append(t); t.select(); document.execCommand("copy"); t.remove();
-    }
+  // Copies right inside the click, before any request, so the browser accepts it.
+  const copyNow = () => {
+    text.focus();
+    text.select();
+    let ok = false;
+    own = true;
+    try { ok = document.execCommand("copy"); } catch (e) {}
+    own = false;
+    navigator.clipboard.writeText(text.value).then(() => { ok = true; }, () => {});
+    note.textContent = ok ? "Copied. Paste it into the cookie page; the panel refreshes once a minute." : "Press Ctrl+C (the text is selected), then paste it into the cookie page.";
+    return ok;
   };
-  copy.onclick = async () => {
-    await refresh();
-    await copyNow();
-    auto = true;
-    note.textContent += " — copied. Paste it into the cookie page. This panel keeps the clipboard current once a minute.";
-  };
-  document.addEventListener("copy", () => { auto = false; }, true);
+  copy.onclick = () => { auto = copyNow(); refresh(); };
+  document.addEventListener("copy", () => { if (!own) auto = false; }, true);
   document.addEventListener("cut", () => { auto = false; }, true);
   stop.onclick = () => { clearInterval(window.__codexProxyFeed); box.remove(); };
-  window.__codexProxyFeed = setInterval(async () => { await refresh(); if (auto) await copyNow(); }, 60000);
+  window.__codexProxyFeed = setInterval(async () => { await refresh(); if (auto) copyNow(); }, 60000);
   refresh();
   console.log("codex-proxy: use the button at the bottom right to copy this account's usage.");
 })();`;
@@ -1895,7 +1909,7 @@ function openCookiePage(accountID = "") {
 // The local page the Cookie button opens: pick an account, paste, read usage.
 function cookiePageHtml(accountID) {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const script = browserFeedScript();
+  const script = browserFeedScript(accounts.get(accountID) ? (accounts.get(accountID).accountId || chatgptAccountIdFromToken(accounts.get(accountID).accessToken || "")) : "");
   const options = visibleAccounts().map((a) => `<option value="${esc(a.id)}"${a.id === accountID ? " selected" : ""}>${esc(a.label)} — ${esc(a.plan || "plan unknown")}${a.confirmed === false ? " (unconfirmed)" : ""}${a.browserCookie ? " (cookie saved)" : ""}</option>`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>codex-proxy: browser cookie</title>
 <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5}textarea{width:100%;box-sizing:border-box;height:110px;font:12px monospace}button{padding:6px 14px}#out{white-space:pre-wrap}</style></head>
