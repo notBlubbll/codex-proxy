@@ -285,8 +285,10 @@ function buildAccounts(env, view, pal, v, innerW) {
           )
         : null;
       // A cookie copied from a signed-in chatgpt.com tab reads usage for an
-      // account whose sign-in chatgpt.com rejects.
-      const cookieBtn = a.confirmed === false || a.browserCookie
+      // account whose sign-in chatgpt.com rejects. The button only returns once
+      // the saved token has expired, or usage is unreadable again.
+      const cookieExpired = !!a.browserExpiresAt && a.browserExpiresAt <= Date.now();
+      const cookieBtn = a.confirmed === false || cookieExpired
         ? ui.row(
             { key: `account-cookie-${a.id}`, role: "button", label: a.browserCookie ? "Update browser cookie" : "Use a browser cookie", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: a.browserCookie ? "Replace the saved chatgpt.com cookie for this account" : `Read usage with a cookie copied from a chatgpt.com tab signed in as ${displayLabel}`, onPress: view.Handler(() => { if (env.openCookiePage) env.openCookiePage(a.id); }) },
             [ui.text("Cookie", { ...MICRO, color: "text-chrome", noWrap: true })],

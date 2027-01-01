@@ -2046,8 +2046,12 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const renderedOC = JSON.stringify(panel.render(envFor({ statusReport: confirmedOAuthStatus }, true), view, { width: 440, active: true }));
     assert.ok(renderedOC.includes("business · oauth · active"), "active OAuth account is not labeled idle");
     assert.ok(!renderedOC.includes('"account-cookie-oc-2"'), "no Cookie button for an account that reads usage");
-    const renderedCK = JSON.stringify(panel.render(envFor({ statusReport: { accounts: [{ ...confirmedOAuthStatus.accounts[0], browserCookie: true }], recentErrors: [] } }, true), view, { width: 440, active: true }));
-    assert.ok(renderedCK.includes('"account-cookie-oc-2"') && renderedCK.includes('"Update browser cookie"'), "saved cookie can be replaced");
+    // The button returns only once the saved token has expired.
+    const cookieAccount = { ...confirmedOAuthStatus.accounts[0], browserCookie: true, browserExpiresAt: now + 10 * 86400_000 };
+    const renderedCK = JSON.stringify(panel.render(envFor({ statusReport: { accounts: [cookieAccount], recentErrors: [] } }, true), view, { width: 440, active: true }));
+    assert.ok(!renderedCK.includes('"account-cookie-oc-2"'), "no Cookie button while the saved token is valid");
+    const renderedCX = JSON.stringify(panel.render(envFor({ statusReport: { accounts: [{ ...cookieAccount, browserExpiresAt: now - 1000 }], recentErrors: [] } }, true), view, { width: 440, active: true }));
+    assert.ok(renderedCX.includes('"account-cookie-oc-2"') && renderedCX.includes('"Update browser cookie"'), "expired cookie can be replaced");
     // A temporary RPC outage must not remove the last quota or account list.
     const init = req(path.join(guiDir, "init.js"));
     let panelDef, offline = false, finish;

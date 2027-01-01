@@ -2443,6 +2443,8 @@ function accountSummary(acc) {
     lastUsedAt: acc.lastUsedAt || 0,
     localUsage: localUsageFor(acc),
     browserCookie: !!browserCookies[acc.id],
+    // Expiry of the saved Codex token in milliseconds; a cookie alone has none.
+    browserExpiresAt: (Number(decodeJwtClaims(browserCookies[acc.id]?.token || "")?.exp) || 0) * 1000 || null,
   };
 }
 

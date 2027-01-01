@@ -100,6 +100,7 @@ function accountRows(status, now) {
       opencode: !!(a && a.opencode),
       confirmed,
       browserCookie: !!(a && a.browserCookie),
+      browserExpiresAt: num(a && a.browserExpiresAt) || null,
       needsLogin: !!(a && a.needsLogin),
       needsLoginReason: (a && a.needsLoginReason) || "",
       cooling: !!(a && a.cooling),
