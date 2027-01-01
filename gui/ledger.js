@@ -284,6 +284,14 @@ function buildAccounts(env, view, pal, v, innerW) {
             [ui.text("ChatGPT login", { ...MICRO, color: "text-chrome", noWrap: true })],
           )
         : null;
+      // A cookie copied from a signed-in chatgpt.com tab reads usage for an
+      // account whose sign-in chatgpt.com rejects.
+      const cookieBtn = a.confirmed === false || a.browserCookie
+        ? ui.row(
+            { key: `account-cookie-${a.id}`, role: "button", label: a.browserCookie ? "Update browser cookie" : "Use a browser cookie", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: a.browserCookie ? "Replace the saved chatgpt.com cookie for this account" : `Read usage with a cookie copied from a chatgpt.com tab signed in as ${displayLabel}`, onPress: view.Handler(() => { if (env.openCookiePage) env.openCookiePage(a.id); }) },
+            [ui.text("Cookie", { ...MICRO, color: "text-chrome", noWrap: true })],
+          )
+        : null;
       const setActiveBtn = a.cooling
         ? ui.row({
             key: `account-cooling-${a.id}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-1",
@@ -303,7 +311,7 @@ function buildAccounts(env, view, pal, v, innerW) {
       );
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
       const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
-        compact([codexLoginBtn, setActiveBtn, logoutBtn]));
+        compact([codexLoginBtn, cookieBtn, setActiveBtn, logoutBtn]));
       const quota = a.confirmed === false
         ? ui.text("Usage not visible until ChatGPT sign-in", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
         : ui.row({ key: `account-bars-${a.id}`, gap: 12, align: "center", shrink: false }, [

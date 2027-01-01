@@ -210,6 +210,9 @@ const activeAccount = (globalThis.__codexProxyActiveAccount ||= { id: null }); /
 const FAST_PROMO_END = new Date(2027, 0, 1).getTime();
 const fastMode = (globalThis.__codexProxyFastMode ||= { enabled: false, until: null });
 const quotaByEmail = (globalThis.__codexProxyQuotaByEmail ||= {}); // persisted last-known quota per account email
+// Cookies pasted from a signed-in chatgpt.com tab, by account id, for accounts
+// whose sign-in chatgpt.com rejects. Kept in the state file next to the quota.
+const browserCookies = (globalThis.__codexProxyBrowserCookies ||= {});
 const pins = (globalThis.__codexProxyPins ||= new Map()); // sessionID -> { account, ts }
 const sessions = (globalThis.__codexProxySessions ||= new Map()); // sessionID -> { last, requests, model, account }
 const refreshing = (globalThis.__codexProxyRefreshing ||= new Map()); // account id -> Promise
@@ -259,6 +262,9 @@ function loadState() {
     ? Math.min(Number(j.fastModeUntil) || FAST_PROMO_END, FAST_PROMO_END) : null;
   expireFastMode();
   loadSavedQuotas(j.quotas);
+  for (const [id, c] of Object.entries(isPlainObject(j.cookies) ? j.cookies : {})) {
+    if (isPlainObject(c) && typeof c.cookie === "string" && c.cookie.trim()) browserCookies[id] = { cookie: c.cookie.trim(), savedAt: Number(c.savedAt) || 0 };
+  }
   if (isPlainObject(j.pins)) {
     for (const [sid, p] of Object.entries(j.pins)) {
       if (typeof sid !== "string") continue;
@@ -310,6 +316,7 @@ function saveStateNow() {
     if (now - s.last > USAGE_RETENTION_MS) continue;
     out.sessions[sid] = s;
   }
+  if (Object.keys(browserCookies).length) out.cookies = browserCookies;
   try {
     atomicWriteFile(STATE_FILE, JSON.stringify(out, null, 2) + "\n");
     return true;
@@ -1619,18 +1626,21 @@ const WHAM_USAGE_URL = process.env.CODEX_PROXY_USAGE_URL === undefined
   : process.env.CODEX_PROXY_USAGE_URL;
 const whamState = (globalThis.__codexProxyWham ||= { last: new Map() });
 
-async function refreshWhamQuota(acc) {
+async function refreshWhamQuota(acc, { force = false } = {}) {
   if (!WHAM_USAGE_URL || WHAM_USAGE_URL === "off") return;
   // Legacy Codex OAuth credentials (file or OpenCode chatgpt-browser/headless)
   // and OpenCode's ChatGPT token-sharing sign-in both read wham/usage with
   // their own access token.
   if (!acc || !acc.email || acc.needsLogin) return;
   const tokenSharing = isTokenSharingAccount(acc);
+  const cookie = browserCookies[acc.id]?.cookie || "";
   // A Codex login for the same email already reads usage. Without one, a
-  // sign-in that chatgpt.com rejects is retried with backoff (see scheduleUsageRetry).
-  if (tokenSharing && (hasLegacyCredentialFor(acc.email) || acc.usageRetryAt > Date.now())) return;
+  // sign-in that chatgpt.com rejected is retried with backoff (see
+  // scheduleUsageRetry); a pasted browser cookie keeps polling meanwhile.
+  if (tokenSharing && hasLegacyCredentialFor(acc.email)) return;
+  if (!force && !cookie && acc.usageRetryAt > Date.now()) return;
   const last = whamState.last.get(acc.id) || 0;
-  if (Date.now() - last < 60_000) return;
+  if (!force && Date.now() - last < 60_000) return;
   whamState.last.set(acc.id, Date.now());
   try {
     const token = await getFreshToken(acc);
@@ -1657,16 +1667,21 @@ async function refreshWhamQuota(acc) {
         return;
       }
     }
-    if (!res.ok) {
-      if (tokenSharing) {
-        const wait = scheduleUsageRetry(acc);
-        log(`usage for ${acc.label} is not readable with the ChatGPT sign-in: HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}; retrying in ${wait} min`);
+    // A sign-in chatgpt.com rejects may still work with the browser's cookies.
+    if (!res.ok && cookie) res = await fetch(WHAM_USAGE_URL, { headers: browserUsageHeaders(cookie, accountId), signal: AbortSignal.timeout(15000) }).catch(() => null);
+    if (!res || !res.ok) {
+      const status = res ? `HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}` : "network error";
+      if (tokenSharing) scheduleUsageRetry(acc);
+      // Token-sharing accounts keep polling; report a lasting failure once.
+      if (!tokenSharing || !acc.usageWarned) {
+        acc.usageWarned = true;
+        log(`usage for ${acc.label} is not readable with the ${cookie ? "sign-in or browser cookie" : "ChatGPT sign-in"}: ${status}`);
       }
-      log(`wham usage HTTP ${res.status} for ${acc.label}`);
       return;
     }
     acc.usageFailures = 0;
     acc.usageRetryAt = 0;
+    acc.usageWarned = false;
     const j = await res.json().catch(() => null);
     const usable = !!j && typeof j === "object" && (!!j.rate_limit || !!j.plan_type);
     // Only the account's own successful poll confirms a token-sharing account.
@@ -1701,6 +1716,107 @@ function describeUsageError(body) {
   const j = safeParseJson(body);
   const detail = j?.detail?.message ?? j?.detail ?? j?.error?.message ?? j?.message;
   return typeof detail === "string" && detail ? ` (${detail.slice(0, 160)})` : "";
+}
+
+// A browser cookie stands in for the sign-in when chatgpt.com rejects its token:
+// the request then looks like the one the signed-in chatgpt.com tab itself sends.
+const BROWSER_COOKIE_MAX = 16 * 1024;
+
+// Accepts a copied `cookie:` header line, a `"cookie": "..."` request snippet or a bare list.
+function sanitizeBrowserCookie(raw) {
+  let text = isPlainObject(raw) ? (raw.cookie || raw.headers?.cookie || "") : raw;
+  if (typeof text !== "string") return "";
+  const quoted = /["']cookie["']\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+  if (quoted) text = quoted[1].replace(/\\r?\\n|\\n/g, "").replace(/\\"/g, '"');
+  else text = text.replace(/^\s*cookie\s*:\s*/i, "");
+  text = text.replace(/\s+/g, " ").trim();
+  if (!text || text.length > BROWSER_COOKIE_MAX || !/^[^\s=;]+=[^\s;]+/.test(text)) return "";
+  return text;
+}
+
+function browserUsageHeaders(cookie, accountId) {
+  const device = stableUuid("codex-proxy:browser");
+  const headers = {
+    Accept: "application/json",
+    "User-Agent": USER_AGENT_DEFAULT,
+    Cookie: cookie,
+    "oai-did": device,
+    "oai-device-id": device,
+    "oai-language": "en-US",
+  };
+  if (accountId) headers["ChatGPT-Account-ID"] = accountId;
+  return headers;
+}
+
+// auth.openai.com answers an unregistered callback address with an
+// invalid_authorize_client error; a registered one redirects to the sign-in.
+async function rejectsAuthorizeUrl(url) {
+  try {
+    const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000), headers: { "User-Agent": USER_AGENT_DEFAULT } });
+    if (res.ok || (res.status >= 300 && res.status < 400)) return false;
+    return /invalid_authorize_client/.test(await res.text().catch(() => ""));
+  } catch (e) {
+    // Without an answer, let the browser show ChatGPT's own page.
+    return false;
+  }
+}
+
+// Saves a cookie pasted from a chatgpt.com tab and reads usage with it right away.
+async function setBrowserCookie(id, raw) {
+  ensureAccountsFresh();
+  let acc = accounts.get(id);
+  const email = String(id || "").trim().toLowerCase();
+  if (!acc && email) acc = [...accounts.values()].find((a) => String(a.email || "").toLowerCase() === email) || null;
+  if (!acc) return { ok: false, error: "not_found", message: "Choose the account the cookie belongs to." };
+  const cookie = sanitizeBrowserCookie(raw);
+  if (!cookie) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
+  browserCookies[acc.id] = { cookie, savedAt: Date.now() };
+  scheduleStateSave();
+  await refreshWhamQuota(acc, { force: true });
+  const quota = accountSummary(acc).quota;
+  return {
+    ok: true, account: acc.id, quota,
+    message: quota ? "Usage read with the browser cookie. The dashboard updates within a minute." : "Cookie saved, but usage is not readable yet. Copy a fresher cookie from a chatgpt.com tab signed in as this account.",
+  };
+}
+
+function cookiePageUrl(accountID = "") {
+  const port = Number(process.env.CODEX_PROXY_PORT) || PORT_DEFAULT;
+  return `http://127.0.0.1:${port}/cookie${accountID ? `?account=${encodeURIComponent(accountID)}` : ""}`;
+}
+
+function openCookiePage(accountID = "") {
+  const url = cookiePageUrl(String(accountID || ""));
+  openExternalUrl(url);
+  return { ok: true, url, message: "Cookie page opened in your browser. Paste the cookie of a chatgpt.com tab signed in as this account." };
+}
+
+// The local page the Cookie button opens: pick an account, paste, read usage.
+function cookiePageHtml(accountID) {
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const options = visibleAccounts().map((a) => `<option value="${esc(a.id)}"${a.id === accountID ? " selected" : ""}>${esc(a.label)} — ${esc(a.plan || "plan unknown")}${a.confirmed === false ? " (unconfirmed)" : ""}${a.browserCookie ? " (cookie saved)" : ""}</option>`).join("");
+  return `<!doctype html><html><head><meta charset="utf-8"><title>codex-proxy: browser cookie</title>
+<style>body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5}textarea{width:100%;box-sizing:border-box;height:110px;font:12px monospace}button{padding:6px 14px}#out{white-space:pre-wrap}</style></head>
+<body><h2>Read usage with a browser cookie</h2>
+<p>For an account whose sign-in chatgpt.com rejects. In a chatgpt.com tab signed in as that account, open the developer tools, pick any request to <code>chatgpt.com/backend-api</code> and copy the value of its <code>cookie</code> request header. The cookie stays in this plugin's state file on your computer.</p>
+<p><label>Account<br><select id="account" style="width:100%">${options}</select></label></p>
+<p><label>Cookie header<br><textarea id="cookie" placeholder="oai-did=…; __Secure-next-auth.session-token.0=…; …"></textarea></label></p>
+<p><button id="save" onclick="save()">Save and read usage</button></p>
+<p id="out"></p>
+<script>
+async function save() {
+  const out = document.getElementById("out");
+  const button = document.getElementById("save");
+  button.disabled = true; out.textContent = "Reading usage…";
+  try {
+    const res = await fetch("/cookie", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ account: document.getElementById("account").value, cookie: document.getElementById("cookie").value }) });
+    const j = await res.json().catch(() => ({}));
+    out.textContent = j.message || ("HTTP " + res.status);
+  } catch (e) { out.textContent = String(e && e.message || e); }
+  button.disabled = false;
+}
+</script></body></html>`;
 }
 
 // Same lookup as OpenCode's OpenAI integration: the account id is a claim of the
@@ -1757,7 +1873,7 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "", client
   }
   if (!server) throw new Error("ChatGPT sign-in callback ports 1455 and 1457 are both in use");
   codexOAuthPending.server = server;
-  const redirectUri = `http://${oauth.host}:${port}/auth/callback`;
+  let redirectUri = `http://${oauth.host}:${port}/auth/callback`;
   let resolveDone;
   const done = new Promise((resolve) => { resolveDone = resolve; });
   let settled = false;
@@ -1839,10 +1955,10 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "", client
   });
   codexOAuthPending.timer = setTimeout(() => finish({ ok: false, error: `${oauth.label} sign-in timed out` }), 5 * 60 * 1000);
   codexOAuthPending.timer.unref?.();
-  const authUrl = `${CODEX_OAUTH_AUTHORIZE_URL}?${new URLSearchParams({
+  const authUrlFor = (callback) => `${CODEX_OAUTH_AUTHORIZE_URL}?${new URLSearchParams({
     response_type: "code",
     client_id: oauth.id,
-    redirect_uri: redirectUri,
+    redirect_uri: callback,
     scope: oauth.scope,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -1851,6 +1967,22 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "", client
     prompt: "select_account",
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString()}`;
+  // The ChatGPT client registers the callback addresses it accepts, and that
+  // list can differ from the Codex client's: ask ChatGPT before opening the
+  // browser, so a rejected address never ends on an error page.
+  if (oauth.key === "chatgpt") {
+    const accepted = [];
+    for (const host of ["localhost", "127.0.0.1"]) {
+      const callback = `http://${host}:${port}/auth/callback`;
+      if (!await rejectsAuthorizeUrl(authUrlFor(callback))) accepted.push(callback);
+    }
+    if (!accepted.length) {
+      log("ChatGPT accepts no callback address for its sign-in client; starting the Codex sign-in instead");
+      return startCodexOAuthFlow("chatgpt-login-fallback", { loginHint, client: "codex" });
+    }
+    redirectUri = accepted[0];
+  }
+  const authUrl = authUrlFor(redirectUri);
   openExternalUrl(authUrl);
   log(`started emulated ${oauth.label} OAuth (${purpose}) on ${oauth.host}:${port}`);
   // A ChatGPT sign-in that ChatGPT rejects outright falls back to the Codex
@@ -2144,6 +2276,7 @@ function accountSummary(acc) {
     liveSessions: liveSessionCount(acc.id),
     lastUsedAt: acc.lastUsedAt || 0,
     localUsage: localUsageFor(acc),
+    browserCookie: !!browserCookies[acc.id],
   };
 }
 
@@ -4002,6 +4135,15 @@ async function handleRequest(req, res) {
   if (method === "GET" && (p === "/health" || p === "/healthz")) return sendJson(res, 200, { ok: true, service: "codex-proxy", version: VERSION });
   if (method === "GET" && ["/status", "/accounts", "/keys", "/usage", "/usage/series"].includes(p)) await refreshNativeUsage();
   if (method === "GET" && p === "/status") { await syncOpenCodeIdentities(); await refreshAllQuotas(); return sendJson(res, 200, statusReport()); }
+  if (method === "GET" && p === "/cookie") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+    return res.end(cookiePageHtml(url.searchParams.get("account") || ""));
+  }
+  if (method === "POST" && p === "/cookie") {
+    let j = {};
+    try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
+    return sendJson(res, 200, await setBrowserCookie(String(j.account || j.id || ""), j.cookie ?? j));
+  }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
     await syncOpenCodeIdentities();
@@ -4357,6 +4499,7 @@ export const CodexRpc = {
     logoutAccount: { input: rpcSchema, output: rpcSchema },
     setActiveAccount: { input: rpcSchema, output: rpcSchema },
     setFastMode: { input: rpcSchema, output: rpcSchema },
+    openCookiePage: { input: rpcSchema, output: rpcSchema },
     switchAccount: { input: rpcSchema, output: rpcSchema },
   },
 };
@@ -4397,6 +4540,7 @@ export default {
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
           setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
           setFastMode: async (input) => setFastMode(input?.enabled, input?.allowExtraUsage),
+          openCookiePage: async (input) => jsonSafe(await openCookiePage(input?.account || input?.id || "")),
           switchAccount: async (input) => {
             const id = input?.account || input?.id || (typeof input?.switch === "string" ? input.switch : "");
             return jsonSafe(id && id !== "next" ? await setActiveAccount(id) : await rotateActiveAccount("rpc"));
@@ -4463,6 +4607,7 @@ export const __test = {
   accountConfirmed,
   scheduleUsageRetry,
   describeUsageError,
+  sanitizeBrowserCookie,
   PRICING,
   stableUuid,
   parseAccountFile,

@@ -9,8 +9,9 @@ OpenCode's native `openai` provider works on its own. The plugin adds a `codex` 
 ### Sign-in and storage
 
 - **Add account** starts OpenCode's ChatGPT OAuth flow. OpenCode stores and refreshes the connection, and the plugin reads plan usage with that sign-in. If that flow is unavailable, the plugin can fall back to Codex sign-in.
-- **ChatGPT login** opens the ChatGPT sign-in in your browser for the selected account, using the ChatGPT web app's OAuth client. The local callback uses port `1455` or `1457`. The resulting credential is saved in `accounts/` with the client it came from, and lets the plugin read plan usage. The Codex CLI sign-in stays available: pass `"client":"codex"` to `codexLogin`, and the plugin also starts it on its own when ChatGPT rejects the plain sign-in.
+- **ChatGPT login** opens the ChatGPT sign-in in your browser for the selected account, using the ChatGPT web app's OAuth client. The plugin first asks ChatGPT whether that client accepts the local callback address (port `1455`, else `1457`); when it accepts neither, the Codex CLI sign-in opens instead. The resulting credential is saved in `accounts/` with the client it came from, and lets the plugin read plan usage. The Codex CLI sign-in can also be requested directly: pass `"client":"codex"` to `codexLogin`, and the plugin starts it on its own when ChatGPT rejects the plain sign-in.
 - **Existing Codex login:** sign in with the desktop app or run `codex login` in the [Codex CLI](https://github.com/openai/codex). The plugin reads `~/.codex/auth.json` and ignores API-key logins. Changing accounts in Codex caches the previous identity. File-based token refresh writes updated tokens back to the source file.
+- **Cookie:** for an account whose sign-in chatgpt.com rejects, copy the `cookie` request header from a chatgpt.com tab signed in as that account. **Cookie** on the account row opens `http://127.0.0.1:17340/cookie`, where you choose the account and paste it. The cookie is saved in the state file and sent to `chatgpt.com/backend-api/wham/usage` until it expires. **Cookie** then reads **Update cookie**.
 - **Other sources:** the plugin also scans `~/.codex/auths/`, `~/.codex-proxy/accounts/`, `~/.cli-proxy-api/codex-*.json` and any extra paths configured below.
 - **Duplicate sign-ins** share one dashboard row and quota snapshot per email. **Logout** can revoke the OpenCode connection, sign out the live Codex login and remove cached copies for that identity. To remove just one managed file, use `POST /accounts` with `remove`.
 
@@ -57,6 +58,7 @@ Use the account ID from `GET /accounts` in place of `<id>`. Send one JSON object
 | --- | --- |
 | `{"login":true}` | Open sign-in. |
 | `{"codexLogin":true,"account":"<id>"}` | Open the ChatGPT sign-in for an account. Add `"client":"codex"` for the Codex CLI sign-in instead. |
+| `POST /cookie` with `{"account":"<id>","cookie":"…"}` | Save a browser cookie for an account and read usage with it. `GET /cookie` serves the paste page. |
 | `{"setActive":"<id>"}` or `{"switch":true}` | Select an account or rotate to the next one. |
 | `{"logout":"<id>"}` or `{"remove":"<id>"}` | Sign out or delete only a managed cache entry. |
 | `{"capture":true}` or `{"import":"path"}` | Cache current file logins or import a file. `import` also accepts an array of paths. |
@@ -64,7 +66,7 @@ Use the account ID from `GET /accounts` in place of `<id>`. Send one JSON object
 | `{"refresh":true}` or `{"reload":true}` | Refresh tokens or reread credentials and saved quotas. |
 | `{"exhaust":"<id>"}` | Mark an account as having reached its limit. |
 
-The Desktop panel uses `codex.panel` RPC methods `status`, `usage`, `series`, `accounts`, `addAccount`, `codexLogin`, `logoutAccount`, `setActiveAccount`, `switchAccount` and `setFastMode`. The last accepts `{"enabled":true}` or `{"enabled":false}`. After the promotion, enabling also requires `"allowExtraUsage":true`. The status fields are `fastMode`, `fastModels` and `fastPromoUntil` (Unix milliseconds or `null`).
+The Desktop panel uses `codex.panel` RPC methods `status`, `usage`, `series`, `accounts`, `addAccount`, `codexLogin`, `openCookiePage`, `logoutAccount`, `setActiveAccount`, `switchAccount` and `setFastMode`. The last accepts `{"enabled":true}` or `{"enabled":false}`. After the promotion, enabling also requires `"allowExtraUsage":true`. The status fields are `fastMode`, `fastModels` and `fastPromoUntil` (Unix milliseconds or `null`).
 
 ## Configuration
 

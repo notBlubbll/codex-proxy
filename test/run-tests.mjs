@@ -265,6 +265,15 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   assert.equal(T.describeUsageError('{"detail":{"message":"Missing account","code":"x"}}'), " (Missing account)");
   assert.equal(T.describeUsageError('{"error":{"message":"Nope"}}'), " (Nope)");
   assert.equal(T.describeUsageError("<html>cloudflare</html>"), "");
+  // Browser cookies: accept every form a user is likely to paste.
+  const pairs = "oai-did=d1; __Secure-next-auth.session-token.0=abc; __Secure-next-auth.session-token.1=def";
+  assert.equal(T.sanitizeBrowserCookie(pairs), pairs);
+  assert.equal(T.sanitizeBrowserCookie(`Cookie: ${pairs}`), pairs);
+  assert.equal(T.sanitizeBrowserCookie(`{\n  "cookie": "${pairs}"\n}`), pairs);
+  assert.equal(T.sanitizeBrowserCookie({ headers: { cookie: ` ${pairs} ` } }), pairs);
+  assert.equal(T.sanitizeBrowserCookie({ cookie: pairs }), pairs);
+  assert.equal(T.sanitizeBrowserCookie("Cookie: just-a-word"), "");
+  assert.equal(T.sanitizeBrowserCookie("x".repeat(20000)), "");
 });
 
 await test("modelDisplayInfo maps catalog entries", () => {
@@ -2019,6 +2028,8 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(renderedU.includes('"30k\u2009𝐓"') && renderedU.includes('"80%\u2009ℂ"'), "compact header without quota");
     assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("ChatGPT login") && !renderedU.includes("Codex login"), "ChatGPT login button for unconfirmed account");
     assert.ok(renderedU.includes("local 12k 5h") && renderedU.includes("50k 7d"), "local usage shown for unconfirmed account");
+    // A cookie from a signed-in chatgpt.com tab is the second way to read usage.
+    assert.ok(renderedU.includes('"account-cookie-oc-1"') && renderedU.includes('"Use a browser cookie"'), "Cookie button for an unconfirmed account");
     assert.ok(renderedU.includes("carol@example.com"), "hover help shows the full email");
     // ChatGPT Business is reported as plan_type "team" by OpenAI; display it as
     // "business", and tag OpenCode OAuth accounts as "oauth".
@@ -2028,6 +2039,9 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const confirmedOAuthStatus = { accounts: [{ id: "oc-2", label: "da…@example.com", email: "dave@example.com", fullLabel: "dave@example.com", plan: "team", source: "opencode oauth", sourceKind: "opencode-oauth", primary: false, cached: false, active: true, opencode: true, confirmed: true, needsLogin: false, cooling: false, quota: { primaryUsedPercent: 10, secondaryUsedPercent: 20 }, localUsage: { tokens5h: 0, requests5h: 0, tokens7d: 0, requests7d: 0 } }], recentErrors: [] };
     const renderedOC = JSON.stringify(panel.render(envFor({ statusReport: confirmedOAuthStatus }, true), view, { width: 440, active: true }));
     assert.ok(renderedOC.includes("business · oauth · active"), "active OAuth account is not labeled idle");
+    assert.ok(!renderedOC.includes('"account-cookie-oc-2"'), "no Cookie button for an account that reads usage");
+    const renderedCK = JSON.stringify(panel.render(envFor({ statusReport: { accounts: [{ ...confirmedOAuthStatus.accounts[0], browserCookie: true }], recentErrors: [] } }, true), view, { width: 440, active: true }));
+    assert.ok(renderedCK.includes('"account-cookie-oc-2"') && renderedCK.includes('"Update browser cookie"'), "saved cookie can be replaced");
     // A temporary RPC outage must not remove the last quota or account list.
     const init = req(path.join(guiDir, "init.js"));
     let panelDef, offline = false, finish;
