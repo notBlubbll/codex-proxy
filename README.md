@@ -16,7 +16,7 @@ OpenCode includes ChatGPT sign-in. Install this plugin if you want the dashboard
    opencode run -m codex/gpt-5.6-luna "hello"
    ```
 
-Accounts added through **Add account** read their 5-hour and weekly usage with that sign-in. If a row still shows **unconfirmed**, you can see local token counts, or choose **ChatGPT login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI. When the sign-in page asks for a phone number, use **Cookie** instead: copy the `cookie` header of a request from a chatgpt.com tab signed in as that account, and paste it on the page the button opens. That page also has a small script to paste into the chatgpt.com console. It reads the usage in the tab and sends it to the plugin every minute while the tab stays open.
+Accounts added through **Add account** read their 5-hour and weekly usage with that sign-in. If a row still shows **unconfirmed**, you can see local token counts, or choose **ChatGPT login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI. When the sign-in page asks for a phone number, use **Cookie** instead: copy the `cookie` header of a request from a chatgpt.com tab signed in as that account, and paste it on the page the button opens. That page also has a small script to paste into the chatgpt.com console. It reads the usage in the tab, keeps it current and copies it with its button. Paste that text into the page's box and the account is saved.
 
 > **Keep the proxy local.** Any app that can reach `http://127.0.0.1:17340` can use your subscription. Keep the `accounts/` directory, runtime files and logs private.
 

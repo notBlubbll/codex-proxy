@@ -1706,8 +1706,9 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
 
 // A rejected ChatGPT sign-in is retried after 5 min, then doubling, up to an hour.
 function scheduleUsageRetry(acc) {
-  acc.usageConfirmed = false;
   acc.usageFailures = (acc.usageFailures || 0) + 1;
+  // A reading the signed-in browser delivered keeps the account confirmed.
+  if (!acc.usageFedAt) acc.usageConfirmed = false;
   const wait = Math.min(60, 5 * 2 ** Math.min(4, acc.usageFailures - 1));
   acc.usageRetryAt = Date.now() + wait * 60_000;
   return wait;
@@ -1770,16 +1771,29 @@ async function setBrowserCookie(id, raw, usage) {
   // The page script sends the usage it fetched in the signed-in tab. ChatGPT's
   // session cookie is HttpOnly, so the tab itself is the only thing that can
   // read usage; its response names the account by email.
-  const feed = isPlainObject(usage) ? usage : null;
-  const email = String((feed && feed.email) || "").trim().toLowerCase();
-  let targets = accounts.has(id) ? [accounts.get(id)] : [];
-  if (!targets.length && email) targets = [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === email);
+  let feed = isPlainObject(usage) ? usage : null;
+  let pasted = raw;
+  // The cookie box may receive the whole text the page script copied.
+  if (!feed && typeof raw === "string" && raw.trim().startsWith("{")) {
+    const parsed = safeParseJson(raw);
+    if (isPlainObject(parsed)) {
+      if (isPlainObject(parsed.usage)) feed = parsed.usage;
+      if (typeof parsed.cookie === "string") pasted = parsed.cookie;
+    }
+  }
+  // Usage names its account by email: apply it there, never to a row chosen by hand.
+  const key = String((feed && feed.email) || "").trim().toLowerCase();
+  let targets = key ? [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === key) : [];
+  if (!targets.length && !feed) {
+    const want = String(id || "").trim().toLowerCase();
+    targets = accounts.has(id) ? [accounts.get(id)] : (want ? [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === want) : []);
+  }
   if (!targets.length) {
     return { ok: false, error: "not_found", message: feed
-      ? `Usage arrived for ${maskEmail(email) || "an account"}, but no account with that email is known. Add it with Add account first.`
+      ? `Usage arrived for ${maskEmail(key) || "an account"}, but no account with that email is known. Add it with Add account first.`
       : "Choose the account the cookie belongs to." };
   }
-  const cookie = sanitizeBrowserCookie(raw);
+  const cookie = sanitizeBrowserCookie(pasted);
   if (!cookie && !feed) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
   const fed = feed ? targets.filter((acc) => applyBrowserUsage(acc, feed)) : [];
   for (const acc of targets) {
@@ -1808,26 +1822,62 @@ function applyBrowserUsage(acc, feed) {
   return true;
 }
 
-// Runs in a chatgpt.com tab: sends the usage it fetches there, and the cookies
-// a page can read, to the plugin once a minute while the tab stays open.
-function browserFeedScript(target) {
-  const plugin = JSON.stringify(new URL("/cookie", target).origin + "/cookie");
+// Runs in a signed-in chatgpt.com tab. ChatGPT keeps its sign-in cookie hidden
+// from page scripts, and its Content Security Policy can block requests to the
+// proxy, so the script reads the usage there, shows it in a small panel, keeps
+// it current once a minute and copies it, with the cookies a page can read,
+// for the cookie page.
+function browserFeedScript() {
   return `(() => {
-  const plugin = ${plugin};
-  const send = async () => {
-    let usage = null;
+  const read = async () => {
     try {
       const res = await fetch("/backend-api/wham/usage", { credentials: "include" });
-      usage = res.ok ? await res.json() : { http: res.status };
-    } catch (e) { usage = { error: String((e && e.message) || e) }; }
-    try {
-      await fetch(plugin, { method: "POST", mode: "no-cors", body: JSON.stringify({ cookie: document.cookie, usage }) });
-    } catch (e) { console.warn("codex-proxy: cannot reach", plugin, e); }
+      return res.ok ? await res.json() : { http: res.status };
+    } catch (e) { return { error: String((e && e.message) || e) }; }
   };
+  document.getElementById("codex-proxy-box")?.remove();
   clearInterval(window.__codexProxyFeed);
-  window.__codexProxyFeed = setInterval(send, 60000);
-  send();
-  console.log("codex-proxy: sending usage from this tab every minute. Run clearInterval(window.__codexProxyFeed) to stop.");
+  const box = document.createElement("div");
+  box.id = "codex-proxy-box";
+  Object.assign(box.style, { position: "fixed", right: "16px", bottom: "16px", zIndex: 2147483647, padding: "12px", background: "#fff", color: "#111", border: "1px solid #999", borderRadius: "8px", fontFamily: "system-ui,sans-serif", fontSize: "13px", boxShadow: "0 2px 12px #0004", maxWidth: "380px" });
+  const note = document.createElement("div");
+  Object.assign(note.style, { margin: "6px 0" });
+  const copy = document.createElement("button");
+  copy.textContent = "Copy usage for codex-proxy";
+  const stop = document.createElement("button");
+  stop.textContent = " ×";
+  stop.title = "Stop";
+  Object.assign(stop.style, { float: "right", cursor: "pointer" });
+  box.append(stop, copy, note);
+  document.body.append(box);
+  let latest = "", auto = false;
+  const refresh = async () => {
+    const usage = await read();
+    latest = JSON.stringify({ codexProxy: true, cookie: document.cookie, usage });
+    const w = (usage && usage.rate_limit) || {};
+    note.textContent = usage && usage.plan_type
+      ? usage.email + " · " + usage.plan_type + " · 5-hour " + (w.primary_window ? w.primary_window.used_percent : "?") + "% · weekly " + (w.secondary_window ? w.secondary_window.used_percent : "?") + "%"
+      : "Usage not read: " + JSON.stringify(usage).slice(0, 160);
+  };
+  const copyNow = async () => {
+    try { await navigator.clipboard.writeText(latest); }
+    catch (e) {
+      const t = document.createElement("textarea");
+      t.value = latest; document.body.append(t); t.select(); document.execCommand("copy"); t.remove();
+    }
+  };
+  copy.onclick = async () => {
+    await refresh();
+    await copyNow();
+    auto = true;
+    note.textContent += " — copied. Paste it into the cookie page. This panel keeps the clipboard current once a minute.";
+  };
+  document.addEventListener("copy", () => { auto = false; }, true);
+  document.addEventListener("cut", () => { auto = false; }, true);
+  stop.onclick = () => { clearInterval(window.__codexProxyFeed); box.remove(); };
+  window.__codexProxyFeed = setInterval(async () => { await refresh(); if (auto) await copyNow(); }, 60000);
+  refresh();
+  console.log("codex-proxy: use the button at the bottom right to copy this account's usage.");
 })();`;
 }
 
@@ -1845,19 +1895,19 @@ function openCookiePage(accountID = "") {
 // The local page the Cookie button opens: pick an account, paste, read usage.
 function cookiePageHtml(accountID) {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const script = browserFeedScript(cookiePageUrl());
+  const script = browserFeedScript();
   const options = visibleAccounts().map((a) => `<option value="${esc(a.id)}"${a.id === accountID ? " selected" : ""}>${esc(a.label)} — ${esc(a.plan || "plan unknown")}${a.confirmed === false ? " (unconfirmed)" : ""}${a.browserCookie ? " (cookie saved)" : ""}</option>`).join("");
   return `<!doctype html><html><head><meta charset="utf-8"><title>codex-proxy: browser cookie</title>
 <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 20px;line-height:1.5}textarea{width:100%;box-sizing:border-box;height:110px;font:12px monospace}button{padding:6px 14px}#out{white-space:pre-wrap}</style></head>
 <body><h2>Read usage with a browser cookie</h2>
 <p>For an account whose sign-in chatgpt.com rejects. In a chatgpt.com tab signed in as that account, open the developer tools, pick any request to <code>chatgpt.com/backend-api</code> and copy the value of its <code>cookie</code> request header. The cookie stays in this plugin's state file on your computer.</p>
 <p><label>Account<br><select id="account" style="width:100%">${options}</select></label></p>
-<p><label>Cookie header<br><textarea id="cookie" placeholder="oai-did=…; __Secure-next-auth.session-token.0=…; …"></textarea></label></p>
+<p><label>Cookie header, or the text the ChatGPT script copied<br><textarea id="cookie" placeholder="oai-did=…; __Secure-next-auth.session-token.0=…; …  — or the copied text starting with {"></textarea></label></p>
 <p><button id="save" onclick="save()">Save and read usage</button></p>
 <p id="out"></p>
 <h3>Or let the ChatGPT tab do it</h3>
-<p>ChatGPT keeps its sign-in cookie hidden from page scripts. The more reliable way is a small script that runs inside the signed-in chatgpt.com tab: it reads the usage there and sends it to this plugin every minute while the tab stays open.</p>
-<ol><li>Open a chatgpt.com tab signed in as the account, press <b>F12</b> and choose <b>Console</b>.</li><li>Paste the script below and press <b>Enter</b>. If the browser warns about pasting, type <code>allow pasting</code> first.</li></ol>
+<p>ChatGPT keeps its sign-in cookie hidden from page scripts and may block page requests to this plugin. The script below reads the usage inside the signed-in tab, shows it in a small panel and keeps it current once a minute. Its button copies the usage, with the cookies it can read, for the box above.</p>
+<ol><li>Open a chatgpt.com tab signed in as the account, press <b>F12</b> and choose <b>Console</b>.</li><li>Paste the script below and press <b>Enter</b>. If the browser warns about pasting, type <code>allow pasting</code> first.</li><li>Click <b>Copy usage for codex-proxy</b> on the ChatGPT page, then paste into the box above. The account is saved as soon as you paste.</li></ol>
 <p><textarea id="script" readonly style="height:190px">${esc(script)}</textarea></p>
 <p><button id="copy" onclick="copyScript()">Copy script</button> <span id="copied"></span></p>
 <script>
@@ -1873,14 +1923,21 @@ async function save() {
   const out = document.getElementById("out");
   const button = document.getElementById("save");
   button.disabled = true; out.textContent = "Reading usage…";
+  // The page script copies cookie and usage as one JSON text.
+  let cookie = document.getElementById("cookie").value, usage;
+  try { const parsed = JSON.parse(cookie); if (parsed && typeof parsed === "object") { usage = parsed.usage; cookie = parsed.cookie || ""; } } catch (e) {}
   try {
     const res = await fetch("/cookie", { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ account: document.getElementById("account").value, cookie: document.getElementById("cookie").value }) });
+      body: JSON.stringify({ account: document.getElementById("account").value, cookie, usage }) });
     const j = await res.json().catch(() => ({}));
     out.textContent = j.message || ("HTTP " + res.status);
   } catch (e) { out.textContent = String(e && e.message || e); }
   button.disabled = false;
 }
+document.getElementById("cookie").addEventListener("input", () => {
+  clearTimeout(window.__codexProxySave);
+  window.__codexProxySave = setTimeout(() => { if (document.getElementById("cookie").value.trim().startsWith("{")) save(); }, 500);
+});
 </script></body></html>`;
 }
 

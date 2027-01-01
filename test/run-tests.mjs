@@ -274,11 +274,11 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   assert.equal(T.sanitizeBrowserCookie({ cookie: pairs }), pairs);
   assert.equal(T.sanitizeBrowserCookie("Cookie: just-a-word"), "");
   assert.equal(T.sanitizeBrowserCookie("x".repeat(20000)), "");
-  // The page script runs inside the signed-in chatgpt.com tab and posts to this proxy.
-  const script = T.browserFeedScript("http://127.0.0.1:17340/cookie");
-  assert.ok(script.includes('"http://127.0.0.1:17340/cookie"') && script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"'), "script reads usage with the tab's session");
-  assert.ok(script.includes('mode: "no-cors"') && script.includes("document.cookie") && script.includes("setInterval(send, 60000)"), "script posts without a preflight and keeps sending");
-  assert.equal(T.browserFeedScript("http://127.0.0.1:18999/cookie?account=x").includes('"http://127.0.0.1:18999/cookie"'), true);
+  // The page script runs inside the signed-in chatgpt.com tab and copies what it reads.
+  const script = T.browserFeedScript();
+  assert.ok(script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"') && script.includes("document.cookie"), "script reads usage with the tab's session");
+  assert.ok(script.includes("navigator.clipboard.writeText(latest)") && script.includes("codexProxy: true") && script.includes("window.__codexProxyFeed = setInterval"), "script copies a marked text and keeps it current");
+  assert.ok(!script.includes("127.0.0.1"), "chatgpt.com may block requests to the proxy, so the script only copies");
 });
 
 await test("modelDisplayInfo maps catalog entries", () => {
