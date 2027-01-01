@@ -2015,9 +2015,9 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"account-bar-5h-acc-1"') && rendered.includes('"account-bar-wk-acc-1"'), "small 5h + weekly bars inside each account");
     assert.ok(rendered.includes('"account-logout-acc-1"'), "Logout button per account");
     const renderedU = JSON.stringify(panel.render(envFor({ statusReport: unconfirmedStatus }, true), view, { width: 440, active: true }));
-    assert.ok(renderedU.includes('"quota-unavailable"') && renderedU.includes("Usage not visible due to missing Codex auth"), "unconfirmed quota message");
+    assert.ok(renderedU.includes('"quota-unavailable"') && renderedU.includes("Usage not visible until ChatGPT sign-in"), "unconfirmed quota message");
     assert.ok(renderedU.includes('"30k\u2009𝐓"') && renderedU.includes('"80%\u2009ℂ"'), "compact header without quota");
-    assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("Codex login"), "Codex login button for unconfirmed account");
+    assert.ok(renderedU.includes('"account-codex-login-oc-1"') && renderedU.includes("ChatGPT login") && !renderedU.includes("Codex login"), "ChatGPT login button for unconfirmed account");
     assert.ok(renderedU.includes("local 12k 5h") && renderedU.includes("50k 7d"), "local usage shown for unconfirmed account");
     assert.ok(renderedU.includes("carol@example.com"), "hover help shows the full email");
     // ChatGPT Business is reported as plan_type "team" by OpenAI; display it as

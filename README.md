@@ -16,7 +16,7 @@ OpenCode includes ChatGPT sign-in. Install this plugin if you want the dashboard
    opencode run -m codex/gpt-5.6-luna "hello"
    ```
 
-Accounts added through **Add account** read their 5-hour and weekly usage with that sign-in. If a row still shows **unconfirmed**, you can see local token counts, or choose **Codex login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI.
+Accounts added through **Add account** read their 5-hour and weekly usage with that sign-in. If a row still shows **unconfirmed**, you can see local token counts, or choose **ChatGPT login** on that row to authorize access to plan quota. This opens a browser and works without the Codex CLI.
 
 > **Keep the proxy local.** Any app that can reach `http://127.0.0.1:17340` can use your subscription. Keep the `accounts/` directory, runtime files and logs private.
 
@@ -32,7 +32,7 @@ If you still get `model_not_found`, try another model. The catalog can list mode
 <summary><strong>Multiple accounts and other ways to sign in</strong></summary>
 
 - Choose **Add account** once for each ChatGPT account. Sign-ins with the same email share one dashboard row and quota reading. Hover over an account label to check its email.
-- **Codex login** requests additional permissions, including offline access and connector access. It saves the credential in `accounts/` so the dashboard can read your 5-hour and weekly quotas.
+- **ChatGPT login** opens the plain ChatGPT sign-in for an account. It saves the credential in `accounts/` so the dashboard can read your 5-hour and weekly quotas.
 - Already using Codex? Sign in through the [desktop app](https://chatgpt.com/download/) or install the [Codex CLI](https://github.com/openai/codex) with `npm install -g @openai/codex`. Run `codex login` or `codex login --device-auth`, then check `codex login status`. The plugin reads `~/.codex/auth.json` automatically.
 
 </details>

@@ -197,7 +197,7 @@ module.exports = plugin.defineWindow((ctx) => {
     await refresh(true);
   });
 
-  // "Codex login": emulated Codex OAuth for one unconfirmed account, so its
+  // "ChatGPT login": the ChatGPT sign-in for one unconfirmed account, so its
   // real 5h/Weekly plan quota can be read (no Codex install needed).
   env.codexLoginAccount = (accountID) => spawn(async () => {
     let out = null;
@@ -206,9 +206,9 @@ module.exports = plugin.defineWindow((ctx) => {
         out = payload(await env.Server.RpcAsync("codex.panel", "codexLogin", { account: accountID }));
       }
     } catch (e) {
-      out = { ok: false, message: `Could not start Codex login: ${String((e && e.message) || e)}` };
+      out = { ok: false, message: `Could not start ChatGPT login: ${String((e && e.message) || e)}` };
     }
-    const msg = (out && out.message) || (out && out.ok === false ? "Could not start Codex login" : "Codex login started");
+    const msg = (out && out.message) || (out && out.ok === false ? "Could not start ChatGPT login" : "ChatGPT login started");
     try {
       const toast = env.Toast;
       const show = toast && (toast.Show || toast.ShowAsync);

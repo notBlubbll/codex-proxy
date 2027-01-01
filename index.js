@@ -427,6 +427,9 @@ function parseAccountFile(file) {
     idToken,
     expiresAt,
     lastRefresh: typeof raw.last_refresh === "string" ? raw.last_refresh : null,
+    // Which OAuth client issued the login (see OAUTH_CLIENTS); empty = the Codex CLI client.
+    clientID: typeof raw.client_id === "string" ? raw.client_id.trim() : "",
+    tokenURL: typeof raw.token_url === "string" ? raw.token_url.trim() : "",
     needsLogin: false,
     needsLoginReason: null,
     cooldownUntil: 0,
@@ -502,6 +505,8 @@ function cacheIdentity(acc) {
       access_token: acc.accessToken,
       refresh_token: acc.refreshToken,
       account_id: acc.accountId || undefined,
+      client_id: acc.clientID || undefined,
+      token_url: acc.tokenURL || undefined,
       last_refresh: new Date().toISOString(),
       expired: new Date(acc.expiresAt).toISOString(),
       plan_type: acc.planType || undefined,
@@ -1329,6 +1334,8 @@ function adoptFileFields(acc, parsed) {
     if (changed) log(`account tokens adopted from disk: ${acc.label}`);
   }
   acc.format = parsed.format || acc.format;
+  acc.clientID = parsed.clientID || acc.clientID || "";
+  acc.tokenURL = parsed.tokenURL || acc.tokenURL || "";
 }
 
 function persistAccount(acc) {
@@ -1395,14 +1402,15 @@ async function performRefresh(acc, { skipAdopt = false } = {}) {
     throw new RefreshError(`account ${acc.label} has no refresh_token; sign in again with codex login`, { code: "refresh_token_missing", fatal: true });
   }
   const form = new URLSearchParams({
-    client_id: CLIENT_ID,
+    client_id: acc.clientID || CLIENT_ID,
     grant_type: "refresh_token",
     refresh_token: acc.refreshToken,
-    scope: "openid profile email",
+    // Only the Codex CLI client documents a scope for its refresh endpoint.
+    ...(acc.clientID ? {} : { scope: "openid profile email" }),
   });
   let res;
   try {
-    res = await fetch(TOKEN_URL, {
+    res = await fetch(acc.tokenURL || TOKEN_URL, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: form.toString(),
@@ -1719,9 +1727,18 @@ const CODEX_OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const CODEX_OAUTH_AUTHORIZE_URL = "https://auth.openai.com/oauth/authorize";
 const CODEX_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token";
 const CODEX_OAUTH_SCOPES = "openid profile email offline_access api.connectors.read api.connectors.invoke";
+// The two ChatGPT sign-ins the plugin can open in the browser. "chatgpt" is the
+// plain ChatGPT sign-in (the ChatGPT web app's client, as OpenCode's token
+// sharing uses it), "codex" the Codex CLI client with its extra permissions.
+const CHATGPT_OAUTH_CLIENT_ID = "app_X8zY6vs'pN9tR2dE7nK1jM5gH";
+const OAUTH_CLIENTS = {
+  chatgpt: { key: "chatgpt", label: "ChatGPT", id: CHATGPT_OAUTH_CLIENT_ID, tokenURL: OPENCODE_TOKEN_URL, scope: "openid profile email offline_access", host: "localhost" },
+  codex: { key: "codex", label: "Codex", id: CODEX_OAUTH_CLIENT_ID, tokenURL: CODEX_OAUTH_TOKEN_URL, scope: CODEX_OAUTH_SCOPES, host: "127.0.0.1" },
+};
 const codexOAuthPending = (globalThis.__codexProxyCodexOAuth ||= { server: null, timer: null });
 
-async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {}) {
+async function startCodexOAuthFlow(purpose = "account", { loginHint = "", client = "chatgpt" } = {}) {
+  const oauth = OAUTH_CLIENTS[client] || OAUTH_CLIENTS.chatgpt;
   // Replace any previous pending callback listener.
   try { codexOAuthPending.server?.close?.(); } catch {}
   if (codexOAuthPending.timer) { clearTimeout(codexOAuthPending.timer); codexOAuthPending.timer = null; }
@@ -1738,9 +1755,9 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {})
   for (const p of [1455, 1457]) {
     try { server = await listen(p); port = p; break; } catch {}
   }
-  if (!server) throw new Error("Codex OAuth callback ports 1455 and 1457 are both in use");
+  if (!server) throw new Error("ChatGPT sign-in callback ports 1455 and 1457 are both in use");
   codexOAuthPending.server = server;
-  const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
+  const redirectUri = `http://${oauth.host}:${port}/auth/callback`;
   let resolveDone;
   const done = new Promise((resolve) => { resolveDone = resolve; });
   let settled = false;
@@ -1769,12 +1786,12 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {})
       return;
     }
     try {
-      const tokenRes = await fetch(CODEX_OAUTH_TOKEN_URL, {
+      const tokenRes = await fetch(oauth.tokenURL, {
         method: "POST",
         headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
         body: new URLSearchParams({
           grant_type: "authorization_code",
-          client_id: CODEX_OAUTH_CLIENT_ID,
+          client_id: oauth.id,
           code,
           redirect_uri: redirectUri,
           code_verifier: verifier,
@@ -1793,7 +1810,7 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {})
       const plan = authInfo.chatgpt_plan_type || "free";
       const expMs = Number(atClaims.exp) ? Number(atClaims.exp) * 1000 : Date.now() + (Number(j.expires_in) || 3600) * 1000;
       fs.mkdirSync(IDENTITIES_DIR, { recursive: true });
-      const target = path.join(IDENTITIES_DIR, `codex-oauth-${sha1hex(accountId || email || String(Date.now())).slice(0, 10)}.json`);
+      const target = path.join(IDENTITIES_DIR, `${oauth.key}-oauth-${sha1hex(accountId || email || String(Date.now())).slice(0, 10)}.json`);
       const raw = {
         type: "codex",
         email,
@@ -1801,45 +1818,52 @@ async function startCodexOAuthFlow(purpose = "account", { loginHint = "" } = {})
         access_token: j.access_token,
         refresh_token: j.refresh_token,
         account_id: accountId,
+        client_id: oauth.id,
+        token_url: oauth.tokenURL,
         last_refresh: new Date().toISOString(),
         expired: new Date(expMs).toISOString(),
         plan_type: plan,
         label: email,
-        oauth_emulated: "codex",
+        oauth_emulated: oauth.key,
       };
       atomicWriteFile(target, JSON.stringify(raw, null, 2) + "\n");
-      log(`emulated Codex OAuth complete: ${email || accountId} (${plan}) -> ${path.basename(target)}`);
+      log(`emulated ${oauth.label} OAuth complete: ${email || accountId} (${plan}) -> ${path.basename(target)}`);
       res.writeHead(200, { "Content-Type": "text/html" }).end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Signed in</h2><p>${email || "ChatGPT account"} added to codex-proxy. You can close this tab.</p></body></html>`);
       finish({ ok: true, file: target, email, accountId, plan });
     } catch (e) {
       const msg = String(e?.message || e);
-      log(`emulated Codex OAuth token exchange failed: ${msg}`);
+      log(`emulated ${oauth.label} OAuth token exchange failed: ${msg}`);
       res.writeHead(500, { "Content-Type": "text/html" }).end(`<!doctype html><html><body style="font-family:sans-serif;padding:24px"><h2>Sign-in failed</h2><p>${msg}</p></body></html>`);
       finish({ ok: false, error: msg });
     }
   });
-  codexOAuthPending.timer = setTimeout(() => finish({ ok: false, error: "Codex OAuth timed out" }), 5 * 60 * 1000);
+  codexOAuthPending.timer = setTimeout(() => finish({ ok: false, error: `${oauth.label} sign-in timed out` }), 5 * 60 * 1000);
   codexOAuthPending.timer.unref?.();
   const authUrl = `${CODEX_OAUTH_AUTHORIZE_URL}?${new URLSearchParams({
     response_type: "code",
-    client_id: CODEX_OAUTH_CLIENT_ID,
+    client_id: oauth.id,
     redirect_uri: redirectUri,
-    scope: CODEX_OAUTH_SCOPES,
+    scope: oauth.scope,
     code_challenge: challenge,
     code_challenge_method: "S256",
-    id_token_add_organizations: "true",
-    codex_cli_simplified_flow: "true",
+    ...(oauth.key === "codex" ? { id_token_add_organizations: "true", codex_cli_simplified_flow: "true", originator: "codex_cli_rs" } : {}),
     state,
-    originator: "codex_cli_rs",
     prompt: "select_account",
     ...(loginHint ? { login_hint: loginHint } : {}),
   }).toString()}`;
   openExternalUrl(authUrl);
-  log(`started emulated Codex OAuth (${purpose}) on 127.0.0.1:${port}`);
-  done.then((r) => { if (!r.ok) log(`emulated Codex OAuth ended: ${r.error}`); });
+  log(`started emulated ${oauth.label} OAuth (${purpose}) on ${oauth.host}:${port}`);
+  // A ChatGPT sign-in that ChatGPT rejects outright falls back to the Codex
+  // client; a cancelled or unfinished one waits for the user instead.
+  const result = done.then((r) => {
+    if (r.ok || oauth.key !== "chatgpt" || /timed out|access_denied|Invalid OAuth state|Missing authorization code/i.test(r.error || "")) return r;
+    log(`ChatGPT sign-in failed (${r.error}); starting the Codex sign-in instead`);
+    return startCodexOAuthFlow("chatgpt-login-fallback", { loginHint, client: "codex" }).then(() => ({ ok: true, started: true, fallback: "codex", error: r.error }));
+  });
+  result.then((r) => { if (!r.ok) log(`emulated ${oauth.label} OAuth ended: ${r.error}`); });
   return {
-    ok: true, started: true, via: "codex-oauth", url: authUrl, port,
-    message: "Codex sign-in opened in your browser — the account and its 5h/Weekly usage appear automatically.",
+    ok: true, started: true, via: `${oauth.key}-oauth`, url: authUrl, port,
+    message: `${oauth.label} sign-in opened in your browser — the account and its 5h/Weekly usage appear automatically.`,
   };
 }
 
@@ -1849,10 +1873,10 @@ function hasLegacyCredentialFor(email) {
   return [...accounts.values()].some((a) => String(a.email || "").toLowerCase() === emailKey && !isTokenSharingAccount(a));
 }
 
-// Manual "Codex login" (emulated Codex OAuth) for one unconfirmed account. The
-// login is never started automatically anymore; clicking the button on an
-// unconfirmed row confirms that account so its real 5h/Weekly quota can be read.
-async function codexLoginFor(id = "") {
+// Manual sign-in for one unconfirmed account, started only by the ChatGPT login
+// button: the ChatGPT sign-in by default, the Codex client when asked, so the
+// account's real 5h/Weekly quota can be read. It is never started automatically.
+async function codexLoginFor(id = "", { client = "chatgpt" } = {}) {
   ensureAccountsFresh();
   await syncOpenCodeIdentities({ force: true });
   let loginHint = "";
@@ -1862,7 +1886,7 @@ async function codexLoginFor(id = "") {
     loginHint = target.email || "";
   }
   try {
-    return await startCodexOAuthFlow("codex-login", { loginHint });
+    return await startCodexOAuthFlow(client === "codex" ? "codex-login" : "chatgpt-login", { loginHint, client });
   } catch (e) {
     return { ok: false, error: "oauth_error", message: String(e?.message || e) };
   }
@@ -4017,7 +4041,7 @@ async function handleRequest(req, res) {
       // Explicitly start the emulated Codex OAuth (full Codex permissions, no
       // Codex install needed) — also used to refresh plan quota right away.
       const target = typeof j.codexLogin === "string" ? j.codexLogin : (typeof j.account === "string" ? j.account : typeof j.id === "string" ? j.id : "");
-      return sendJson(res, 200, await codexLoginFor(target));
+      return sendJson(res, 200, await codexLoginFor(target, { client: j.client }));
     }
     if (typeof j.logout === "string") return sendJson(res, 200, await logoutAccount(j.logout));
     if (typeof j.exhaust === "string" || typeof j.markReached === "string") {
@@ -4369,7 +4393,7 @@ export default {
             return jsonSafe({ accounts: visibleAccounts().map(accountSummary), pins: [...pins].map(([sid, p]) => ({ session: sid, account: (visibleAccountFor(p.account) || { id: p.account }).id, ts: p.ts })) });
           },
           addAccount: async () => jsonSafe(await addAccount()),
-          codexLogin: async (input) => jsonSafe(await codexLoginFor(input?.account || input?.id || "")),
+          codexLogin: async (input) => jsonSafe(await codexLoginFor(input?.account || input?.id || "", { client: input?.client })),
           logoutAccount: async (input) => jsonSafe(await logoutAccount(input?.account || input?.id || "")),
           setActiveAccount: async (input) => jsonSafe(await setActiveAccount(input?.account || input?.id || "")),
           setFastMode: async (input) => setFastMode(input?.enabled, input?.allowExtraUsage),

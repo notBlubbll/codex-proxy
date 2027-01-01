@@ -9,7 +9,7 @@ OpenCode's native `openai` provider works on its own. The plugin adds a `codex` 
 ### Sign-in and storage
 
 - **Add account** starts OpenCode's ChatGPT OAuth flow. OpenCode stores and refreshes the connection, and the plugin reads plan usage with that sign-in. If that flow is unavailable, the plugin can fall back to Codex sign-in.
-- **Codex login** opens a separate browser authorization for the selected account. It requests Codex permissions, including offline access and connector read/invoke scopes. The local callback uses port `1455` or `1457`. The resulting credential is saved in `accounts/` and lets the plugin read plan usage.
+- **ChatGPT login** opens the ChatGPT sign-in in your browser for the selected account, using the ChatGPT web app's OAuth client. The local callback uses port `1455` or `1457`. The resulting credential is saved in `accounts/` with the client it came from, and lets the plugin read plan usage. The Codex CLI sign-in stays available: pass `"client":"codex"` to `codexLogin`, and the plugin also starts it on its own when ChatGPT rejects the plain sign-in.
 - **Existing Codex login:** sign in with the desktop app or run `codex login` in the [Codex CLI](https://github.com/openai/codex). The plugin reads `~/.codex/auth.json` and ignores API-key logins. Changing accounts in Codex caches the previous identity. File-based token refresh writes updated tokens back to the source file.
 - **Other sources:** the plugin also scans `~/.codex/auths/`, `~/.codex-proxy/accounts/`, `~/.cli-proxy-api/codex-*.json` and any extra paths configured below.
 - **Duplicate sign-ins** share one dashboard row and quota snapshot per email. **Logout** can revoke the OpenCode connection, sign out the live Codex login and remove cached copies for that identity. To remove just one managed file, use `POST /accounts` with `remove`.
@@ -56,7 +56,7 @@ Use the account ID from `GET /accounts` in place of `<id>`. Send one JSON object
 | `POST /accounts` body | Action |
 | --- | --- |
 | `{"login":true}` | Open sign-in. |
-| `{"codexLogin":true,"account":"<id>"}` | Authorize Codex quota access. |
+| `{"codexLogin":true,"account":"<id>"}` | Open the ChatGPT sign-in for an account. Add `"client":"codex"` for the Codex CLI sign-in instead. |
 | `{"setActive":"<id>"}` or `{"switch":true}` | Select an account or rotate to the next one. |
 | `{"logout":"<id>"}` or `{"remove":"<id>"}` | Sign out or delete only a managed cache entry. |
 | `{"capture":true}` or `{"import":"path"}` | Cache current file logins or import a file. `import` also accepts an array of paths. |

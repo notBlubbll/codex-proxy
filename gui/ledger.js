@@ -173,7 +173,7 @@ function accountHelp(a) {
   if (a.plan) bits.push(`plan ${a.plan}`);
   bits.push(a.opencode ? "OpenCode ChatGPT OAuth" : a.primary ? "live Codex login" : a.cached ? "cached identity" : a.source || "file");
   if (a.confirmed === false) {
-    bits.push("unconfirmed — usage not visible due to missing Codex auth");
+    bits.push("unconfirmed — usage not visible until ChatGPT sign-in");
     const w5 = a.windows.find((w) => w.id === "fiveHour");
     const wk = a.windows.find((w) => w.id === "week");
     if (w5) bits.push(`local 5h ${fmt.fmtTokens(w5.tokens || 0)} tokens`);
@@ -196,9 +196,9 @@ function buildQuotaBlocks(env, view, pal, v, innerW) {
       [
         ui.row({ w: "full", gap: 6, align: "center" }, compact([
           ui.icon("clock", { size: 13, color: "icon-weak" }),
-          ui.text("Usage not visible due to missing Codex auth", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
+          ui.text("Usage not visible until ChatGPT sign-in", { ...LINE, color: "text-chrome", truncate: true, shrink: true, minW: 0, grow: 1 }),
         ])),
-        ui.text("Choose Codex login in Accounts to see plan quota.", { ...TINY, color: "text-faint", wrap: true }),
+        ui.text("Choose ChatGPT login in Accounts to see plan quota.", { ...TINY, color: "text-faint", wrap: true }),
       ],
     );
   }
@@ -280,8 +280,8 @@ function buildAccounts(env, view, pal, v, innerW) {
       const hoverLabel = a.email || a.fullLabel || a.label;
       const codexLoginBtn = a.confirmed === false
         ? ui.row(
-            { key: `account-codex-login-${a.id}`, role: "button", label: `Codex login ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Sign ${displayLabel} (${hoverLabel}) in with Codex to enable 5-hour and Weekly plan quota`, onPress: view.Handler(() => { if (env.codexLoginAccount) env.codexLoginAccount(a.id); }) },
-            [ui.text("Codex login", { ...MICRO, color: "text-chrome", noWrap: true })],
+            { key: `account-codex-login-${a.id}`, role: "button", label: `ChatGPT login ${displayLabel}`, h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Sign ${displayLabel} (${hoverLabel}) in with ChatGPT to enable 5-hour and Weekly plan quota`, onPress: view.Handler(() => { if (env.codexLoginAccount) env.codexLoginAccount(a.id); }) },
+            [ui.text("ChatGPT login", { ...MICRO, color: "text-chrome", noWrap: true })],
           )
         : null;
       const setActiveBtn = a.cooling
@@ -305,7 +305,7 @@ function buildAccounts(env, view, pal, v, innerW) {
       const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
         compact([codexLoginBtn, setActiveBtn, logoutBtn]));
       const quota = a.confirmed === false
-        ? ui.text("Usage not visible due to missing Codex auth", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
+        ? ui.text("Usage not visible until ChatGPT sign-in", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
         : ui.row({ key: `account-bars-${a.id}`, gap: 12, align: "center", shrink: false }, [
             accountInlineBar(`account-bar-5h-${a.id}`, "5h", w5, barW),
             accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
