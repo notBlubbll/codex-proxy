@@ -263,7 +263,9 @@ function loadState() {
   expireFastMode();
   loadSavedQuotas(j.quotas);
   for (const [id, c] of Object.entries(isPlainObject(j.cookies) ? j.cookies : {})) {
-    if (isPlainObject(c) && typeof c.cookie === "string" && c.cookie.trim()) browserCookies[id] = { cookie: c.cookie.trim(), savedAt: Number(c.savedAt) || 0 };
+    if (isPlainObject(c) && (typeof c.cookie === "string" || typeof c.token === "string")) {
+    browserCookies[id] = { savedAt: Number(c.savedAt) || 0, ...(typeof c.cookie === "string" && c.cookie.trim() ? { cookie: c.cookie.trim() } : {}), ...(typeof c.token === "string" && c.token.trim() ? { token: c.token.trim() } : {}) };
+  }
   }
   if (isPlainObject(j.pins)) {
     for (const [sid, p] of Object.entries(j.pins)) {
@@ -1633,14 +1635,16 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
   // their own access token.
   if (!acc || !acc.email || acc.needsLogin) return;
   const tokenSharing = isTokenSharingAccount(acc);
-  const cookie = browserCookies[acc.id]?.cookie || "";
+  const saved = browserCookies[acc.id] || {};
+  const cookie = saved.cookie || "";
+  const bearer = saved.token || "";
   // A Codex login for the same email already reads usage. Without one, a
   // sign-in that chatgpt.com rejected is retried with backoff (see
   // scheduleUsageRetry); a pasted browser cookie keeps polling meanwhile.
   if (tokenSharing && hasLegacyCredentialFor(acc.email)) return;
   // Usage the signed-in browser tab sends is fresher than any poll.
   if (!force && Date.now() - (acc.usageFedAt || 0) < 3 * 60_000) return;
-  if (!force && !cookie && acc.usageRetryAt > Date.now()) return;
+  if (!force && !cookie && !bearer && acc.usageRetryAt > Date.now()) return;
   const last = whamState.last.get(acc.id) || 0;
   if (!force && Date.now() - last < 60_000) return;
   whamState.last.set(acc.id, Date.now());
@@ -1670,7 +1674,7 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
       }
     }
     // A sign-in chatgpt.com rejects may still work with the browser's cookies.
-    if (!res.ok && cookie) res = await fetch(WHAM_USAGE_URL, { headers: browserUsageHeaders(cookie, accountId), signal: AbortSignal.timeout(15000) }).catch(() => null);
+    if (!res.ok && (cookie || bearer)) res = await fetch(WHAM_USAGE_URL, { headers: browserUsageHeaders(cookie, accountId, bearer), signal: AbortSignal.timeout(15000) }).catch(() => null);
     if (!res || !res.ok) {
       const status = res ? `HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}` : "network error";
       if (tokenSharing) scheduleUsageRetry(acc);
@@ -1737,7 +1741,7 @@ function sanitizeBrowserCookie(raw) {
   return text;
 }
 
-function browserUsageHeaders(cookie, accountId) {
+function browserUsageHeaders(cookie, accountId, token = "") {
   const device = stableUuid("codex-proxy:browser");
   const headers = {
     Accept: "application/json",
@@ -1748,6 +1752,8 @@ function browserUsageHeaders(cookie, accountId) {
     "oai-language": "en-US",
   };
   if (accountId) headers["ChatGPT-Account-ID"] = accountId;
+  // A Codex sign-in token the page script found in the tab.
+  if (/^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
 
@@ -1766,19 +1772,21 @@ async function rejectsAuthorizeUrl(url) {
 
 // Saves a cookie pasted from a chatgpt.com tab, or usage the page script
 // fetched inside that tab, and reads usage with them right away.
-async function setBrowserCookie(id, raw, usage) {
+async function setBrowserCookie(id, raw, usage, token = "") {
   ensureAccountsFresh();
   // The page script sends the usage it fetched in the signed-in tab. ChatGPT's
   // session cookie is HttpOnly, so the tab itself is the only thing that can
   // read usage; its response names the account by email.
   let feed = isPlainObject(usage) ? usage : null;
   let pasted = raw;
+  let bearer = typeof token === "string" ? token.trim() : "";
   // The cookie box may receive the whole text the page script copied.
   if (!feed && typeof raw === "string" && raw.trim().startsWith("{")) {
     const parsed = safeParseJson(raw);
     if (isPlainObject(parsed)) {
       if (isPlainObject(parsed.usage)) feed = parsed.usage;
       if (typeof parsed.cookie === "string") pasted = parsed.cookie;
+      if (typeof parsed.token === "string" && parsed.token.trim()) bearer = parsed.token.trim();
     }
   }
   // Usage names its account by email: apply it there, never to a row chosen by hand.
@@ -1794,10 +1802,14 @@ async function setBrowserCookie(id, raw, usage) {
       : "Choose the account the cookie belongs to." };
   }
   const cookie = sanitizeBrowserCookie(pasted);
-  if (!cookie && !feed) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
+  const tokenOK = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(bearer) ? bearer : "";
+  if (!cookie && !feed && !tokenOK) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
   const fed = feed ? targets.filter((acc) => applyBrowserUsage(acc, feed)) : [];
   for (const acc of targets) {
-    if (cookie) browserCookies[acc.id] = { cookie, savedAt: Date.now() };
+    const entry = { ...(browserCookies[acc.id] || {}), savedAt: Date.now() };
+    if (cookie) entry.cookie = cookie;
+    if (tokenOK) entry.token = tokenOK;
+    if (cookie || tokenOK) browserCookies[acc.id] = entry;
     acc.usageWarned = false;
   }
   scheduleStateSave();
@@ -1833,16 +1845,34 @@ function browserFeedScript(hint = "") {
   const cookie = (name) => (new RegExp("(?:^|;\\s*)" + name + "=([^;]*)").exec(document.cookie) || [])[1] || "";
   const id = hint || cookie("_account");
   const device = cookie("oai-did");
+  let found = { probes: {}, token: "" };
+  const base = { accept: "*/*", "oai-language": "en-US", ...(device ? { "oai-did": device, "oai-device-id": device } : {}) };
+  const request = async (path, headers) => {
+    const res = await fetch(path, { credentials: "include", headers: { ...base, ...headers } });
+    const text = await res.text();
+    return { ok: res.ok, status: res.status, text };
+  };
+  // The ChatGPT page may hand out the Codex sign-in token it uses itself.
+  const harvest = async (extra) => {
+    for (const path of ["/backend-api/codex/auth/session", "/backend-api/codex/session", "/backend-api/codex/token"]) {
+      try {
+        const r = await request(path, extra);
+        found.probes[path] = r.status;
+        if (r.ok) for (const m of r.text.matchAll(/eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+/g)) if (m[0].length < 8000) { found.token = m[0]; return; }
+      } catch (e) { found.probes[path] = "error"; }
+    }
+  };
   const read = async () => {
     let last = null;
     // A workspace request names its account, as the ChatGPT page itself does.
     for (const extra of id ? [{ "chatgpt-account-id": id }, {}] : [{}]) {
       try {
-        const headers = { accept: "*/*", "oai-language": "en-US", ...(device ? { "oai-did": device, "oai-device-id": device } : {}), ...extra };
-        const res = await fetch("/backend-api/wham/usage", { credentials: "include", headers });
-        if (res.ok) return await res.json();
-        last = { http: res.status, account: extra["chatgpt-account-id"] ? "workspace" : "default" };
-      } catch (e) { last = { error: String((e && e.message) || e) }; }
+        let r = await request("/backend-api/wham/usage", extra);
+        if (!r.ok && !found.token) { await harvest(extra); }
+        if (found.token) r = await request("/backend-api/wham/usage", { ...extra, Authorization: "Bearer " + found.token });
+        if (r.ok) return JSON.parse(r.text);
+        last = { http: r.status, account: extra["chatgpt-account-id"] ? "workspace" : "default", token: found.token ? "found" : "none", probes: found.probes };
+      } catch (e) { last = { error: String((e && e.message) || e), probes: found.probes }; }
     }
     return last;
   };
@@ -1867,7 +1897,7 @@ function browserFeedScript(hint = "") {
   let auto = false, own = false;
   const refresh = async () => {
     const usage = await read();
-    text.value = JSON.stringify({ codexProxy: true, cookie: document.cookie, usage });
+    text.value = JSON.stringify({ codexProxy: true, cookie: document.cookie, token: found.token, usage });
     const w = (usage && usage.rate_limit) || {};
     note.textContent = usage && usage.plan_type
       ? usage.email + " · " + usage.plan_type + " · 5-hour " + (w.primary_window ? w.primary_window.used_percent : "?") + "% · weekly " + (w.secondary_window ? w.secondary_window.used_percent : "?") + "%"
@@ -4278,7 +4308,7 @@ async function handleRequest(req, res) {
   if (method === "POST" && p === "/cookie") {
     let j = {};
     try { j = JSON.parse((await readBody(req, 1024 * 1024)) || "{}"); } catch { return sendJson(res, 400, jsonError("invalid JSON body", "invalid_request_error")); }
-    return sendJson(res, 200, await setBrowserCookie(String(j.account || j.id || ""), j.cookie ?? j, j.usage));
+    return sendJson(res, 200, await setBrowserCookie(String(j.account || j.id || ""), j.cookie ?? j, j.usage, j.token));
   }
   if (method === "GET" && (p === "/accounts" || p === "/keys")) {
     ensureAccountsFresh();
