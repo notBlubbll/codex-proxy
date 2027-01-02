@@ -1787,7 +1787,15 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
   const guiDir = fs.mkdtempSync(path.join(os.tmpdir(), "codex-proxy-gui-"));
   for (const name of fs.readdirSync(guiSrc)) if (name.endsWith(".js")) fs.copyFileSync(path.join(guiSrc, name), path.join(guiDir, name));
   const origLoad = Module._load;
-  const uiProxy = new Proxy({}, { get: (_t, prop) => (prop === "__esModule" ? false : (...args) => ({ kind: String(prop), args })) });
+  const uiMock = { virtualList: true };
+  // Hosts build a virtual list's rows themselves; the mock builds every row so the tree can be checked.
+  const uiProxy = new Proxy({}, {
+    get: (_t, prop) => {
+      if (prop === "__esModule") return false;
+      if (prop === "virtualList") return uiMock.virtualList ? (props) => ({ kind: "virtualList", args: [props, Array.from({ length: props.count || 0 }, (_, i) => props.renderRow(i))] }) : undefined;
+      return (...args) => ({ kind: String(prop), args });
+    },
+  });
   Module._load = function (request, parent, isMain) {
     if (request === "@opencode/ui") return uiProxy;
     if (request === "@opencode/plugin") return { defineWindow: (fn) => fn };
@@ -2159,13 +2167,13 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     }));
     const accountListOf = (width, report) => {
       const tree = panel.render(envFor({ statusReport: report }, true), view, { width, active: true });
-      const info = { scroll: null, count: 0, toolbar: [], inside: [] };
+      const info = { scroll: null, count: 0, toolbar: [], inside: [], kinds: [] };
       const visit = (node, inScroll) => {
         if (!node || typeof node !== "object") return;
         if (Array.isArray(node)) { for (const child of node) visit(child, inScroll); return; }
         const props = node.kind ? ((node.args && node.args[0]) || {}) : null;
         const isAccountScroll = props && props.key === "accounts-scroll";
-        if (isAccountScroll) { info.scroll = props; info.count++; }
+        if (isAccountScroll) { info.scroll = props; info.count++; info.kinds.push(node.kind); }
         if (props && ["hdr-accounts", "fast-mode", "accounts-add"].includes(props.key)) info.toolbar.push([props.key, inScroll]);
         if (inScroll && props && props.key) info.inside.push(props.key);
         const children = node.kind && Array.isArray(node.args && node.args[1]) ? node.args[1] : [];
@@ -2178,16 +2186,28 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const wideList = accountListOf(440, manyStatus);
     assert.ok(wideList.scroll, "Accounts list has its own native scroll container");
     assert.equal(wideList.count, 1);
+    assert.equal(wideList.kinds[0], "virtualList", "the host list scrolls with the wheel");
     assert.equal(wideList.scroll.key, "accounts-scroll");
-    assert.equal(wideList.scroll.scrollY, true);
+    assert.equal(wideList.scroll.count, 6);
+    assert.equal(typeof wideList.scroll.renderRow, "function");
     assert.equal(wideList.scroll.w, "full");
     assert.equal(wideList.scroll.minH, 0);
     assert.equal(wideList.scroll.maxH, 6 * 49 + 5 * 0.5);
     assert.deepEqual(wideList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
     for (let i = 1; i <= 6; i++) assert.ok(wideList.inside.includes(`account-acc-${i}`));
+    // A host without the native list shows every row and lets the page scroll.
+    uiMock.virtualList = false;
+    try {
+      const plain = accountListOf(440, manyStatus);
+      assert.equal(plain.kinds[0], "col");
+      assert.equal(plain.scroll.maxH, undefined, "no clipping without a native list");
+      for (let i = 1; i <= 6; i++) assert.ok(plain.inside.includes(`account-acc-${i}`));
+    } finally {
+      uiMock.virtualList = true;
+    }
     const shortList = accountListOf(440, { ...status, accounts: status.accounts.slice(0, 2) });
     assert.equal(shortList.scroll.key, "accounts-scroll");
-    assert.equal(shortList.scroll.scrollY, true);
+    assert.equal(shortList.scroll.count, 2);
     assert.equal(shortList.scroll.maxH, 2 * 49 + 0.5);
     assert.ok(shortList.inside.includes("account-acc-2"));
     const emptyList = accountListOf(440, { ...status, accounts: [] });
@@ -2196,7 +2216,6 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(emptyList.inside.includes("accounts-none"));
     const narrowList = accountListOf(320, manyStatus);
     assert.equal(narrowList.scroll.key, "accounts-scroll");
-    assert.equal(narrowList.scroll.scrollY, true);
     assert.equal(narrowList.scroll.maxH, 6 * 72 + 5 * 0.5);
     assert.deepEqual(narrowList.toolbar, [["hdr-accounts", false], ["fast-mode", false], ["accounts-add", false]]);
     assert.ok(narrowList.inside.includes("account-acc-6"));

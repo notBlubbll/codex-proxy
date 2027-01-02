@@ -257,6 +257,8 @@ function accountInlineBar(key, label, w, barW) {
 function buildAccounts(env, view, pal, v, innerW) {
   const rows = [];
   const rowHeights = [];
+  // Where each account's block (separator and row) starts in `rows`.
+  const starts = [];
   if (!v.accounts.length) {
     rows.push(ui.row({ key: "accounts-none", w: "full", h: ACCOUNT_EMPTY_H, px: 12, align: "center" }, [
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
@@ -311,6 +313,7 @@ function buildAccounts(env, view, pal, v, innerW) {
         { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${hoverLabel})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
+      starts.push(rows.length);
       if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
       const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
         compact([codexLoginBtn, cookieBtn, setActiveBtn, logoutBtn]));
@@ -342,16 +345,20 @@ function buildAccounts(env, view, pal, v, innerW) {
         : ui.col({ ...row, gap: ACCOUNT_ROW_GAP }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
     });
   }
-  return ui.col({ key: "accounts-list", w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, [
-    ui.col({
-      key: "accounts-scroll",
-      w: "full",
-      maxH: accountListMaxHeight(rowHeights),
-      minH: 0,
-      shrink: true,
-      scrollY: true,
-    }, rows),
-  ]);
+  // The host's own list scrolls with the wheel; a plain nested column only
+  // clipped. A host without ui.virtualList shows every row and lets the page scroll.
+  const maxHeight = accountListMaxHeight(rowHeights);
+  const end = (i) => (i + 1 < starts.length ? starts[i + 1] : rows.length);
+  const list = starts.length && typeof ui.virtualList === "function"
+    ? ui.virtualList({
+      key: "accounts-scroll", w: "full", maxH: maxHeight, minH: 0, shrink: true,
+      count: starts.length, estimatedRowHeight: 72, gap: 0,
+      version: JSON.stringify(v.accounts),
+      rowKey: (i) => v.accounts[i].id,
+      renderRow: (i) => ui.col({ key: `account-block-${v.accounts[i].id}`, w: "full" }, rows.slice(starts[i], end(i))),
+    })
+    : ui.col({ key: "accounts-scroll", w: "full", ...(starts.length ? {} : { maxH: maxHeight }) }, rows);
+  return ui.col({ key: "accounts-list", w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, [list]);
 }
 
 function buildErrors(env, view, pal, v, innerW) {
