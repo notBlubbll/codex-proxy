@@ -83,7 +83,7 @@ Expand a row to see request count, cached input, reasoning tokens, latency and e
 
 <img src="docs/images/account-controls.png" width="463" alt="Accounts toolbar with acc6 active, Fast enabled and the Add account button">
 
-**Add account** opens OpenCode's ChatGPT sign-in. **Fast** requests priority processing across sessions while keeping the selected model and reasoning effort. [Check OpenAI's rates](https://developers.openai.com/codex/pricing/): after the Business promotion ends on December 31, 2026, Fast turns off and asks for confirmation before you enable it again.
+**Add account** opens OpenCode's ChatGPT sign-in. It appears after you choose **Edit** in the Accounts heading. **Fast** requests priority processing across sessions while keeping the selected model and reasoning effort. [Check OpenAI's rates](https://developers.openai.com/codex/pricing/): after the Business promotion ends on December 31, 2026, Fast turns off and asks for confirmation before you enable it again.
 
 ### Account switching
 
@@ -91,7 +91,7 @@ Expand a row to see request count, cached input, reasoning tokens, latency and e
 
 The heading shows the account count and active number: Accounts (6), active: **#6**. Scroll inside the list to see more accounts while keeping the account controls in view. Hover over a label to see its email.
 
-**Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
+**Edit** in the Accounts heading shows the account controls; **Done** hides them again. **Set active** moves live sessions to that account and makes it the first choice for new sessions. Cooling accounts become available again after their limits reset. **Logout** signs out the selected account.
 
 ## More information
 

@@ -263,7 +263,7 @@ function accountInlineBar(key, label, w, barW) {
   ]);
 }
 
-function buildAccounts(env, view, pal, v, innerW) {
+function buildAccounts(env, view, pal, v, innerW, edit = false) {
   const rows = [];
   const rowHeights = [];
   let renderAccount = null;
@@ -326,8 +326,11 @@ function buildAccounts(env, view, pal, v, innerW) {
       );
       const parts = [];
       if (index > 0) parts.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
-      const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
-        compact([codexLoginBtn, cookieBtn, setActiveBtn, logoutBtn]));
+      // Set active and Logout only appear while the Accounts list is being edited.
+      const actionParts = compact([codexLoginBtn, cookieBtn, (edit || a.active) ? setActiveBtn : null, edit ? logoutBtn : null]);
+      const actions = actionParts.length
+        ? ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" }, actionParts)
+        : null;
       const quota = a.confirmed === false
         ? ui.text("Usage not visible until ChatGPT sign-in", { ...TINY, color: "text-faint", wrap: true, shrink: true, minW: 0 })
         : ui.row({ key: `account-bars-${a.id}`, gap: 12, align: "center", shrink: false }, [
@@ -353,8 +356,8 @@ function buildAccounts(env, view, pal, v, innerW) {
       ]);
       const row = { key: `account-${a.id}`, w: "full", px: 12, py: ACCOUNT_ROW_PY, shrink: false };
       parts.push(besideDetails
-        ? ui.row({ ...row, gap: 8, align: "center" }, [details, actions])
-        : ui.col({ ...row, gap: ACCOUNT_ROW_GAP }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
+        ? ui.row({ ...row, gap: 8, align: "center" }, compact([details, actions]))
+        : ui.col({ ...row, gap: ACCOUNT_ROW_GAP }, compact([details, actions && ui.row({ w: "full", justify: "end" }, [actions])])));
       return ui.col({ key: `account-block-${a.id}`, w: "full" }, parts);
     };
     for (let index = 0; index < v.accounts.length; index++) {

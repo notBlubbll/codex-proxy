@@ -149,9 +149,16 @@ function body(env, view, pal, v, innerW, padX, viewportH) {
     [ui.text("Add account", { ...MICRO, color: "text-chrome", noWrap: true })],
   );
   const title = `Accounts (${v.accounts.length})${v.activeAccount ? ", active:" : ""}`;
+  // Set active, Logout and Add account only show while the list is being edited.
+  const edit = state.accountsEdit === true;
+  const editBtn = ui.row(
+    { key: "accounts-edit", role: "button", label: edit ? "Done editing accounts" : "Edit accounts", h: 22, px: 8, center: true, radius: 4, fill: edit ? "surface-1" : "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.18, help: edit ? "Hide the account controls" : "Show Set active, Logout and Add account", onPress: view.Handler(() => { state.accountsEdit = !edit; env.refresh(); }) },
+    [ui.text(edit ? "Done" : "Edit", { ...MICRO, color: "text-chrome", noWrap: true })],
+  );
   const actions = ui.row({ gap: 8, align: "center" }, compact([
     fastBtn,
-    addAccountBtn,
+    edit && addAccountBtn,
+    editBtn,
   ]));
   parts.push(ui.col({ key: "sec-accounts", w: "full", gap: 4 }, [
     ui.row({ key: "hdr-accounts", w: "full", h: 20, align: "center", justify: "between" }, compact([
@@ -163,7 +170,7 @@ function body(env, view, pal, v, innerW, padX, viewportH) {
     ])),
     ...(innerW < 305 ? [actions] : []),
     ...(fastWarning ? [fastWarning] : []),
-    ledger.buildAccounts(env, view, pal, v, innerW),
+    ledger.buildAccounts(env, view, pal, v, innerW, edit),
   ]));
   return page(parts);
 }
@@ -191,7 +198,7 @@ function render(env, view, props) {
     now: state.updated,
   }) : null;
 
-  const version = [state.status, state.rev, pal.key, innerW, viewportH, win, state.timeMode, state.selected || "", state.focus || "", state.showAll ? 1 : 0].join(":");
+  const version = [state.status, state.rev, pal.key, innerW, viewportH, win, state.timeMode, state.selected || "", state.focus || "", state.showAll ? 1 : 0, state.accountsEdit ? 1 : 0].join(":");
   const content = view.Memo("codex-content", version, () => body(env, view, pal, v, innerW, padX, viewportH));
   return ui.col({ key: "codex-tab", w: "full", h: "full", pt: TAB_TOP }, [
     ui.col({ key: "codex-scroll", w: "full", grow: 1, minH: 0, scrollY: true }, [content]),

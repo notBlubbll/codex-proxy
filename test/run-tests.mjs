@@ -1926,7 +1926,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.equal(v.bins.available, true);
     assert.equal(v.bins.list.length, 36);
     const envFor = (state, dark) => ({
-      state: { status: "ready", win: "24h", timeMode: "tokens", selected: null, focus: null, showAll: false, usage, statusReport: status, series, seriesWindow: "24h", seriesMissing: false, rev: 1, updated: now, active: true, closed: false, ...state },
+      state: { status: "ready", win: "24h", timeMode: "tokens", selected: null, focus: null, showAll: false, accountsEdit: true, usage, statusReport: status, series, seriesWindow: "24h", seriesMissing: false, rev: 1, updated: now, active: true, closed: false, ...state },
       Theme: { Current: () => ({ id: "t" }), IsDark: () => dark, Resolve: (n) => ({ "bg-base": "#111111", "surface-1": "#1a1a1a", "surface-2": "#222222", "surface-3": "#333333", "text-chrome": "#ffffff", "text-muted": "#bbbbbb", "text-faint": "#888888", "avatar-cyan": "#00aaaa", "avatar-blue": "#3366ff", "avatar-pink": "#ff66aa", "status-success": "#33cc66", "status-info": "#3399ff", "icon-weak": "#aaaaaa" }[n] || "#888888") },
       refresh() {}, reload() {}, onRender() {},
     });
@@ -2031,6 +2031,10 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes("~1.23$") && !rendered.includes(" est."), "compact estimated costs");
     assert.ok(rendered.includes('"30k\u2009𝐓"') && rendered.includes('"80%\u2009ℂ"'), "compact header labels");
     assert.ok(rendered.includes('"accounts-add"') && rendered.includes("Add account"), "Add account button");
+    // Outside edit mode the account controls stay hidden.
+    const renderedView = JSON.stringify(panel.render(envFor({ accountsEdit: false }, true), view, { width: 440, active: true }));
+    assert.ok(!renderedView.includes('"accounts-add"') && !renderedView.includes('"account-logout-acc-1"') && !renderedView.includes('"account-set-active-acc-2"'), "account controls hidden until Edit");
+    assert.ok(renderedView.includes('"accounts-edit"') && renderedView.includes('"account-active-acc-1"'), `Edit toggle and the active marker stay visible: edit=${renderedView.includes('"accounts-edit"')} active=${renderedView.includes('"account-active-acc-1"')} acc1=${renderedView.indexOf("[acc1]")}`);
     const promoEnv = envFor({ statusReport: { ...status, fastMode: false, fastModels: ["gpt-6.3-astra"], fastPromoUntil: new Date(2027, 0, 1).getTime() } }, true);
     let promoClick;
     promoEnv.setFastMode = (...args) => { promoClick = args; };
@@ -2101,7 +2105,7 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
         panelDef.render(view, { width: 440, active: true });
         await refreshed;
         const page = JSON.stringify(panelDef.render(view, { width: 440, active: true }));
-        assert.ok(page.includes('"account-cooling-acc-2"') && page.includes("100%"));
+        assert.ok(page.includes("100%") && !page.includes('"account-logout-acc-1"'), "quota stays and account controls wait for Edit");
         assert.equal(page.includes("Showing last available data"), offline);
         if (!offline) {
           const button = (key = "fast-mode") => {

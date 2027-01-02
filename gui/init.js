@@ -31,6 +31,7 @@ module.exports = plugin.defineWindow((ctx) => {
     selected: null,
     focus: null,
     showAll: false,
+    accountsEdit: false,
     usage: null,
     statusReport: null,
     savingFastMode: false,
