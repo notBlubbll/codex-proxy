@@ -168,6 +168,15 @@ function accountStatus(a) {
   return "idle";
 }
 
+// Days left on the plan's current offer, shown right after the status word.
+function offerText(a) {
+  const left = a.offer ? Number(a.offer.endsAt) - Date.now() : 0;
+  if (!(left > 0)) return null;
+  const days = Math.floor(left / 86400_000);
+  const hours = Math.floor((left % 86400_000) / 3600_000);
+  return { text: `${a.offer.isTrial ? "trial" : "plan"} ends in ${days}d ${hours}h`, soon: days < 3 };
+}
+
 function accountHelp(a) {
   const bits = [a.email || a.fullLabel || a.label];
   if (a.plan) bits.push(`plan ${a.plan}`);
@@ -280,6 +289,7 @@ function buildAccounts(env, view, pal, v, innerW) {
         : null;
       const displayLabel = `acc${a.ordinal}`;
       const sub = [a.plan, tag, unconfirmed, accountStatus(a)].filter(Boolean).join(" · ");
+      const offer = offerText(a);
       const hoverLabel = a.email || a.fullLabel || a.label;
       const codexLoginBtn = a.confirmed === false
         ? ui.row(
@@ -334,6 +344,7 @@ function buildAccounts(env, view, pal, v, innerW) {
             ui.row({ w: "full", gap: 4, align: "center" }, [
               ui.text(`[${displayLabel}]`, { ...MICRO, weight: a.active ? "semibold" : "regular", color: "text-chrome", noWrap: true, shrink: false }),
               ui.text(sub, { ...TINY, color: "text-muted", truncate: true, shrink: true, minW: 0 }),
+              offer && ui.text(`· ${offer.text}`, { ...TINY, tabular: true, color: offer.soon ? "status-warning" : "text-faint", truncate: true, shrink: true, minW: 0 }),
             ]),
             localNote && ui.text(localNote, { ...TINY, color: "text-faint", truncate: true, shrink: true, minW: 0 }),
           ])),

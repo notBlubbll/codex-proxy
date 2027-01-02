@@ -279,6 +279,14 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   assert.equal(T.sanitizeBrowserCookie(snippet), "oai-did=d1; _account=a1");
   assert.equal(T.pastedBearer(snippet), "eyJh.eyJi.eyJz");
   assert.equal(T.pastedBearer('{"headers":{"cookie":"oai-did=d1"}}'), "");
+  // The account check reports when the plan's current offer ends.
+  const check = { accounts: { default: { account: { plan_type: "free" }, entitlement: { has_active_subscription: false } }, "acct-1": { account: { plan_type: "team", is_trial: false }, entitlement: { has_active_subscription: true, cancels_at: "2027-02-01T16:48:16+00:00", expires_at: "2027-02-01T22:48:16+00:00" }, last_active_subscription: { will_renew: false } } } };
+  const offer = T.parseEntitlement(check, "acct-1");
+  assert.equal(offer.planType, "team"); assert.equal(offer.willRenew, false); assert.equal(offer.endsAt, Date.parse("2027-02-01T16:48:16+00:00"));
+  assert.equal(T.parseEntitlement(check, "unknown").endsAt, offer.endsAt, "the only paid workspace is used when the id is unknown");
+  const renewing = T.parseEntitlement({ accounts: { a: { account: { plan_type: "plus", is_trial: true }, entitlement: { has_active_subscription: true, renews_at: "2027-01-15T00:00:00Z" }, last_active_subscription: { will_renew: true } } } }, "a");
+  assert.equal(renewing.endsAt, 0); assert.equal(renewing.renewsAt, Date.parse("2027-01-15T00:00:00Z")); assert.equal(renewing.isTrial, true);
+  assert.equal(T.parseEntitlement({ accounts: {} }, "a"), null);
   // The page script runs inside the signed-in chatgpt.com tab.
   const script = T.browserFeedScript("http://127.0.0.1:17340");
   assert.ok(script.includes('"/api/auth/session"') && script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"'), "script reads the tab's session and the usage");
@@ -2229,6 +2237,15 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     assert.ok(rendered.includes('"[acc1]"') && rendered.includes('"[acc2]"'));
     assert.ok(!rendered.includes('"text","args":["acc1"'));
     assert.equal(v.accounts[0].active, true);
+    // Days left on the plan's offer follow the status word; under three days they stand out.
+    const renderOffer = (offer) => JSON.stringify(panel.render(envFor({ statusReport: { accounts: [{ ...status.accounts[0], offer }], recentErrors: [] } }, true), view, { width: 440, active: true }));
+    // A half hour of slack keeps the rounded days stable while the test runs.
+    const renderedOffer = renderOffer({ endsAt: now + 29 * 86400e3 + 4 * 3600e3 + 1800e3, isTrial: false });
+    assert.ok(/· plan ends in 29d \d+h/.test(renderedOffer), "offer days shown after the status word");
+    const renderedSoon = renderOffer({ endsAt: now + 2 * 86400e3 + 3600e3, isTrial: true });
+    assert.ok(/· trial ends in [12]d \d+h/.test(renderedSoon), "trial days shown");
+    assert.equal((renderedSoon.match(/"color":"status-warning"/g) || []).length, (renderedOffer.match(/"color":"status-warning"/g) || []).length + 1, "an offer ending soon stands out");
+    assert.ok(!renderOffer({ endsAt: now - 1000, isTrial: true }).includes("ends in"), "an ended offer is not shown");
     // selected row + requests/cost modes + empty state + loading/error states
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "requests" }, true), view, { width: 440, active: true });
     panel.render(envFor({ selected: "gpt-5.6-luna", timeMode: "cost" }, true), view, { width: 440, active: true });

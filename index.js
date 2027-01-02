@@ -213,6 +213,8 @@ const quotaByEmail = (globalThis.__codexProxyQuotaByEmail ||= {}); // persisted 
 // Cookies pasted from a signed-in chatgpt.com tab, by account id, for accounts
 // whose sign-in chatgpt.com rejects. Kept in the state file next to the quota.
 const browserCookies = (globalThis.__codexProxyBrowserCookies ||= {});
+// When each account's plan or offer ends, by email, as the account check reported it.
+const entitlements = (globalThis.__codexProxyEntitlements ||= {});
 const pins = (globalThis.__codexProxyPins ||= new Map()); // sessionID -> { account, ts }
 const sessions = (globalThis.__codexProxySessions ||= new Map()); // sessionID -> { last, requests, model, account }
 const refreshing = (globalThis.__codexProxyRefreshing ||= new Map()); // account id -> Promise
@@ -262,6 +264,9 @@ function loadState() {
     ? Math.min(Number(j.fastModeUntil) || FAST_PROMO_END, FAST_PROMO_END) : null;
   expireFastMode();
   loadSavedQuotas(j.quotas);
+  for (const [email, e] of Object.entries(isPlainObject(j.entitlements) ? j.entitlements : {})) {
+    if (isPlainObject(e) && Number(e.endsAt) > 0) entitlements[email] = e;
+  }
   for (const [id, c] of Object.entries(isPlainObject(j.cookies) ? j.cookies : {})) {
     if (isPlainObject(c) && (typeof c.cookie === "string" || typeof c.token === "string" || typeof c.sessionToken === "string")) {
     browserCookies[id] = {
@@ -324,6 +329,7 @@ function saveStateNow() {
     out.sessions[sid] = s;
   }
   if (Object.keys(browserCookies).length) out.cookies = browserCookies;
+  if (Object.keys(entitlements).length) out.entitlements = entitlements;
   try {
     atomicWriteFile(STATE_FILE, JSON.stringify(out, null, 2) + "\n");
     return true;
@@ -1631,6 +1637,11 @@ function captureQuotaWindows(acc, limits, plan) {
 const WHAM_USAGE_URL = process.env.CODEX_PROXY_USAGE_URL === undefined
   ? "https://chatgpt.com/backend-api/wham/usage"
   : process.env.CODEX_PROXY_USAGE_URL;
+// The account check the ChatGPT page itself requests: the plan, its trial
+// state and when the current subscription or offer ends.
+const ACCOUNTS_CHECK_URL = process.env.CODEX_PROXY_ACCOUNTS_URL === undefined
+  ? "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
+  : process.env.CODEX_PROXY_ACCOUNTS_URL;
 const whamState = (globalThis.__codexProxyWham ||= { last: new Map() });
 
 async function refreshWhamQuota(acc, { force = false } = {}) {
@@ -1685,9 +1696,11 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
     const attempts = [];
     if (session || cookie) attempts.push(browserUsageHeaders(cookie, accountId, "", session));
     if (bearer) attempts.push(browserUsageHeaders(cookie, accountId, bearer, session), browserUsageHeaders("", accountId, bearer, session));
+    let working = headers;
     for (const attempt of attempts) {
       if ((res && res.ok) || !attempt) continue;
       res = await fetch(WHAM_USAGE_URL, { headers: attempt, signal: AbortSignal.timeout(15000) }).catch(() => null);
+      working = attempt;
     }
     if (!res || !res.ok) {
       const status = res ? `HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}` : "network error";
@@ -1702,6 +1715,7 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
     acc.usageFailures = 0;
     acc.usageRetryAt = 0;
     acc.usageWarned = false;
+    await captureEntitlement(acc, working, accountId);
     const j = await res.json().catch(() => null);
     const usable = !!j && typeof j === "object" && (!!j.rate_limit || !!j.plan_type);
     // Only the account's own successful poll confirms a token-sharing account.
@@ -1720,6 +1734,52 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
   } catch (e) {
     log(`wham usage fetch failed for ${acc.label}: ${e?.message || e}`);
   }
+}
+
+// The account check lists every workspace of the login: keep the one asked for,
+// or the only paid one.
+function parseEntitlement(body, accountId) {
+  const accounts = isPlainObject(body) && isPlainObject(body.accounts) ? body.accounts : {};
+  let entry = accountId ? accounts[accountId] : null;
+  if (!isPlainObject(entry)) {
+    const paid = Object.values(accounts).filter((e) => isPlainObject(e) && isPlainObject(e.entitlement) && e.entitlement.has_active_subscription);
+    entry = paid.length === 1 ? paid[0] : null;
+  }
+  if (!isPlainObject(entry)) return null;
+  const account = isPlainObject(entry.account) ? entry.account : {};
+  const ent = isPlainObject(entry.entitlement) ? entry.entitlement : {};
+  const sub = isPlainObject(entry.last_active_subscription) ? entry.last_active_subscription : {};
+  const ms = (v) => (typeof v === "string" ? Date.parse(v) : Number(v) || 0) || 0;
+  const willRenew = sub.will_renew === true;
+  // A subscription that will not renew ends on its cancel date; one that
+  // renews has no end, only the date of the next renewal.
+  return {
+    planType: String(account.plan_type || ent.subscription_plan || ""),
+    isTrial: account.is_trial === true,
+    willRenew,
+    endsAt: willRenew ? 0 : ms(ent.cancels_at) || ms(ent.expires_at),
+    renewsAt: willRenew ? ms(ent.renews_at) || ms(ent.expires_at) : 0,
+    checkedAt: Date.now(),
+  };
+}
+
+// Reads when the account's plan or offer ends, with the request that read usage.
+async function captureEntitlement(acc, headers, accountId) {
+  if (!ACCOUNTS_CHECK_URL || ACCOUNTS_CHECK_URL === "off" || !headers) return;
+  try {
+    const res = await fetch(ACCOUNTS_CHECK_URL, { headers: { ...headers, Accept: "application/json" }, signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return;
+    const next = parseEntitlement(await res.json().catch(() => null), accountId);
+    if (!next) return;
+    const previous = entitlements[String(acc.email || "").toLowerCase()];
+    entitlements[String(acc.email || "").toLowerCase()] = next;
+    acc.entitlement = next;
+    scheduleStateSave();
+    if (next.endsAt && next.endsAt !== previous?.endsAt) {
+      const days = Math.ceil((next.endsAt - Date.now()) / 86400_000);
+      log(`${next.isTrial ? "trial" : "plan"} for ${acc.label} ends in ${days} days (${new Date(next.endsAt).toISOString()})`);
+    }
+  } catch (e) { /* the usage reading stands on its own */ }
 }
 
 // A rejected ChatGPT sign-in is retried after 5 min, then doubling, up to an hour.
@@ -2496,6 +2556,11 @@ function accountSummary(acc) {
     lastUsedAt: acc.lastUsedAt || 0,
     localUsage: localUsageFor(acc),
     browserCookie: !!browserCookies[acc.id],
+    // The plan's current offer and when it ends, as the ChatGPT page reports it.
+    offer: (() => {
+      const o = entitlements[String(acc.email || "").toLowerCase()] || acc.entitlement;
+      return o && Number(o.endsAt) > 0 ? { endsAt: Number(o.endsAt), isTrial: o.isTrial === true, planType: o.planType || null, checkedAt: Number(o.checkedAt) || 0 } : null;
+    })(),
     // Expiry of the saved session or Codex token in milliseconds.
     browserExpiresAt: (Number(browserCookies[acc.id]?.sessionExpires) || (Number(decodeJwtClaims(browserCookies[acc.id]?.token || "")?.exp) || 0) * 1000) || null,
   };
@@ -4830,6 +4895,7 @@ export const __test = {
   describeUsageError,
   sanitizeBrowserCookie,
   pastedBearer,
+  parseEntitlement,
   browserFeedScript,
   PRICING,
   stableUuid,

@@ -23,6 +23,7 @@ See [Workspace settings](../README.md#workspace-settings) for **All Open Source 
 2. New sessions prefer the active account. Otherwise the proxy picks the eligible account with the fewest live sessions, then lower quota usage and oldest last use.
 3. At **99%** in either window, or on a usage-limit error, the plugin skips that account and tries the next eligible one. A confirmed limit appears as 100%. If no reset time is available, the fallback cooldown is five minutes.
 4. The plugin updates quota from response headers, `codex.rate_limits` stream events and periodic plan usage checks. Missing data and placeholder zeros cannot clear an unexpired reading. Manual switching also respects cooldowns.
+5. With the same requests the plugin reads ChatGPT's account check (`/backend-api/accounts/check/v4-2023-04-27`). It reports the plan and when the current subscription or trial offer ends; the dashboard shows the days left after an account's status word. Set `CODEX_PROXY_ACCOUNTS_URL=off` to skip it.
 
 The proxy buffers streaming responses until output starts. It can retry transient errors, refresh a rejected login or switch accounts before that point. Once output begins, an interrupted stream returns `proxy_stream_interrupted`. Native OpenCode sessions get one immediate retry before output if OpenCode confirms a new connection. After output, the switch applies to the next request.
 

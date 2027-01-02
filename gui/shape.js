@@ -101,6 +101,7 @@ function accountRows(status, now) {
       confirmed,
       browserCookie: !!(a && a.browserCookie),
       browserExpiresAt: num(a && a.browserExpiresAt) || null,
+      offer: a && a.offer && Number(a.offer.endsAt) > 0 ? { endsAt: Number(a.offer.endsAt), isTrial: !!a.offer.isTrial } : null,
       needsLogin: !!(a && a.needsLogin),
       needsLoginReason: (a && a.needsLoginReason) || "",
       cooling: !!(a && a.cooling),
