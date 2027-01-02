@@ -1674,7 +1674,12 @@ async function refreshWhamQuota(acc, { force = false } = {}) {
       }
     }
     // A sign-in chatgpt.com rejects may still work with the browser's cookies.
-    if (!res.ok && (cookie || bearer)) res = await fetch(WHAM_USAGE_URL, { headers: browserUsageHeaders(cookie, accountId, bearer), signal: AbortSignal.timeout(15000) }).catch(() => null);
+    // ChatGPT invalidates a tab's token whenever the tab gets a new one, so the
+    // cookie goes first and the saved token only after it.
+    for (const attempt of [cookie ? browserUsageHeaders(cookie, accountId) : null, ...(bearer ? [browserUsageHeaders(cookie, accountId, bearer), browserUsageHeaders("", accountId, bearer)] : [])]) {
+      if ((res && res.ok) || !attempt) continue;
+      res = await fetch(WHAM_USAGE_URL, { headers: attempt, signal: AbortSignal.timeout(15000) }).catch(() => null);
+    }
     if (!res || !res.ok) {
       const status = res ? `HTTP ${res.status}${describeUsageError(await res.text().catch(() => ""))}` : "network error";
       if (tokenSharing) scheduleUsageRetry(acc);
@@ -1797,22 +1802,24 @@ async function setBrowserCookie(id, raw, usage, token = "") {
     }
   }
   if (!bearer) bearer = pastedBearer(raw);
-  // Usage names its account by email: apply it there, never to a row chosen by hand.
-  const key = String((feed && feed.email) || "").trim().toLowerCase();
+  // A real usage reading names its account by email; apply it only there.
+  const reading = feed && (feed.rate_limit || feed.plan_type) ? feed : null;
+  const key = String((reading && reading.email) || "").trim().toLowerCase();
   let targets = key ? [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === key) : [];
-  if (!targets.length && !feed) {
+  // Otherwise the text is saved for the account chosen on the page.
+  if (!targets.length) {
     const want = String(id || "").trim().toLowerCase();
     targets = accounts.has(id) ? [accounts.get(id)] : (want ? [...accounts.values()].filter((a) => String(a.email || "").toLowerCase() === want) : []);
   }
   if (!targets.length) {
-    return { ok: false, error: "not_found", message: feed
+    return { ok: false, error: "not_found", message: reading
       ? `Usage arrived for ${maskEmail(key) || "an account"}, but no account with that email is known. Add it with Add account first.`
       : "Choose the account the cookie belongs to." };
   }
   const cookie = sanitizeBrowserCookie(pasted);
   const tokenOK = /^eyJ[\w-]+\.[\w-]+\.[\w-]+$/.test(bearer) ? bearer : "";
   if (!cookie && !feed && !tokenOK) return { ok: false, error: "bad_cookie", message: "Paste the cookie header of a chatgpt.com request: name=value pairs separated by semicolons." };
-  const fed = feed ? targets.filter((acc) => applyBrowserUsage(acc, feed)) : [];
+  const fed = reading ? targets.filter((acc) => String(acc.email || "").toLowerCase() === key && applyBrowserUsage(acc, reading)) : [];
   for (const acc of targets) {
     const entry = { ...(browserCookies[acc.id] || {}), savedAt: Date.now() };
     if (cookie) entry.cookie = cookie;
@@ -1827,7 +1834,10 @@ async function setBrowserCookie(id, raw, usage, token = "") {
   const quota = accountSummary(acc).quota;
   return {
     ok: true, account: acc.id, quota,
-    message: quota ? "Usage read with the browser. The dashboard updates within a minute." : "Cookie saved, but usage is not readable yet. Run the page script in a chatgpt.com tab signed in as this account, or paste a fresher cookie.",
+    message: reading && !fed.length
+      ? "Saved for this account. The usage in the text comes from another login, so it was not applied."
+      : quota ? "Usage read with the browser. The dashboard updates within a minute."
+      : "Saved, but usage is not readable yet. Copy a request as fetch from a chatgpt.com tab signed in as this account and paste it here.",
   };
 }
 
