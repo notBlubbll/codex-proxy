@@ -279,12 +279,13 @@ await test("token-sharing accounts read plan usage with their own sign-in", () =
   assert.equal(T.sanitizeBrowserCookie(snippet), "oai-did=d1; _account=a1");
   assert.equal(T.pastedBearer(snippet), "eyJh.eyJi.eyJz");
   assert.equal(T.pastedBearer('{"headers":{"cookie":"oai-did=d1"}}'), "");
-  // The page script runs inside the signed-in chatgpt.com tab and copies what it reads.
-  const script = T.browserFeedScript();
-  assert.ok(script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"') && script.includes("document.cookie"), "script reads usage with the tab's session");
-  assert.ok(script.includes("document.execCommand(\"copy\")") && script.includes("navigator.clipboard.writeText(text.value)") && script.includes("codexProxy: true") && script.includes("window.__codexProxyFeed = setInterval"), "script copies right inside the click and keeps the text current");
-  assert.ok(script.includes('"chatgpt-account-id"') && script.includes('const hint = "";') && T.browserFeedScript("acct-1").includes('const hint = "acct-1";'), "workspace requests name their account");
-  assert.ok(!script.includes("127.0.0.1"), "chatgpt.com may block requests to the proxy, so the script only copies");
+  // The page script runs inside the signed-in chatgpt.com tab.
+  const script = T.browserFeedScript("http://127.0.0.1:17340");
+  assert.ok(script.includes('"/api/auth/session"') && script.includes('"/backend-api/wham/usage"') && script.includes('credentials: "include"'), "script reads the tab's session and the usage");
+  assert.ok(script.includes("found.sessionToken = j.sessionToken") && script.includes("found.token = j.accessToken") && script.includes("found.expires = j.expires"), "script keeps the session, its token and expiry");
+  assert.ok(script.includes('"/cookie?paste="') && script.includes("window.open(url") && script.includes("document.execCommand(\"copy\")") && script.includes("window.__codexProxyFeed = setInterval"), "script hands the text to the plugin page and copies it");
+  assert.ok(T.browserFeedScript("http://127.0.0.1:18999").includes('"http://127.0.0.1:18999"'), "script opens the plugin on its own address");
+  assert.ok(!script.includes("fetch(plugin"), "chatgpt.com may block requests to the proxy, so the script opens its page instead");
 });
 
 await test("modelDisplayInfo maps catalog entries", () => {
