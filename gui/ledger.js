@@ -174,7 +174,7 @@ function offerText(a) {
   if (!(left > 0)) return null;
   const days = Math.floor(left / 86400_000);
   const hours = Math.floor((left % 86400_000) / 3600_000);
-  return { text: `${a.offer.isTrial ? "trial" : "plan"} ends in ${days}d ${hours}h`, soon: days < 3 };
+  return { text: `ends in ${days}d ${hours}h`, soon: days < 3 };
 }
 
 function accountHelp(a) {

@@ -2241,9 +2241,9 @@ await test("gui: Codex dashboard modules render with the proxy payload shapes", 
     const renderOffer = (offer) => JSON.stringify(panel.render(envFor({ statusReport: { accounts: [{ ...status.accounts[0], offer }], recentErrors: [] } }, true), view, { width: 440, active: true }));
     // A half hour of slack keeps the rounded days stable while the test runs.
     const renderedOffer = renderOffer({ endsAt: now + 29 * 86400e3 + 4 * 3600e3 + 1800e3, isTrial: false });
-    assert.ok(/· plan ends in 29d \d+h/.test(renderedOffer), "offer days shown after the status word");
+    assert.ok(/· ends in 29d \d+h/.test(renderedOffer) && !renderedOffer.includes("plan ends"), "offer days shown after the status word");
     const renderedSoon = renderOffer({ endsAt: now + 2 * 86400e3 + 3600e3, isTrial: true });
-    assert.ok(/· trial ends in [12]d \d+h/.test(renderedSoon), "trial days shown");
+    assert.ok(/· ends in [12]d \d+h/.test(renderedSoon), "trial days shown");
     assert.equal((renderedSoon.match(/"color":"status-warning"/g) || []).length, (renderedOffer.match(/"color":"status-warning"/g) || []).length + 1, "an offer ending soon stands out");
     assert.ok(!renderOffer({ endsAt: now - 1000, isTrial: true }).includes("ends in"), "an ended offer is not shown");
     // selected row + requests/cost modes + empty state + loading/error states
