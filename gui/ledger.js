@@ -257,8 +257,7 @@ function accountInlineBar(key, label, w, barW) {
 function buildAccounts(env, view, pal, v, innerW) {
   const rows = [];
   const rowHeights = [];
-  // Where each account's block (separator and row) starts in `rows`.
-  const starts = [];
+  let renderAccount = null;
   if (!v.accounts.length) {
     rows.push(ui.row({ key: "accounts-none", w: "full", h: ACCOUNT_EMPTY_H, px: 12, align: "center" }, [
       ui.text("No Codex identities loaded. Log in with Codex (creates ~/.codex/auth.json).", { ...MICRO, color: "text-faint" }),
@@ -267,7 +266,9 @@ function buildAccounts(env, view, pal, v, innerW) {
     const inlineActions = innerW >= 380;
     const barW = Math.max(18, Math.min(76, Math.round(innerW * 0.11),
       Math.floor((innerW - (inlineActions ? 316 : 168)) / 2)));
-    v.accounts.forEach((a, index) => {
+    // Built inside the list's renderRow: the host rejects nodes reused from an earlier render.
+    renderAccount = (index) => {
+      const a = v.accounts[index];
       const bad = a.needsLogin || a.cooling;
       const busy = a.liveSessions > 0 && !bad;
       const w5 = a.windows.find((w) => w.id === "fiveHour");
@@ -313,8 +314,8 @@ function buildAccounts(env, view, pal, v, innerW) {
         { key: `account-logout-${a.id}`, role: "button", label: "Logout", h: 20, px: 7, center: true, radius: 4, fill: "surface-2", hover: "surface-hover", press: "surface-press", hoverTransition: 0.14, help: `Log out ${displayLabel} (${hoverLabel})`, onPress: view.Handler(() => { if (env.logoutAccount) env.logoutAccount(a.id); }) },
         [ui.text("Logout", { ...MICRO, color: "text-muted", noWrap: true })],
       );
-      starts.push(rows.length);
-      if (index > 0) rows.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
+      const parts = [];
+      if (index > 0) parts.push(ui.box({ key: `account-sep-${a.id}`, w: "full", h: ACCOUNT_SEPARATOR_H, shrink: false, fill: "border-weak" }));
       const actions = ui.row({ key: `account-actions-${a.id}`, h: ACCOUNT_ACTIONS_H, gap: 6, shrink: false, align: "center" },
         compact([codexLoginBtn, cookieBtn, setActiveBtn, logoutBtn]));
       const quota = a.confirmed === false
@@ -324,7 +325,7 @@ function buildAccounts(env, view, pal, v, innerW) {
             accountInlineBar(`account-bar-wk-${a.id}`, "Wk", wk, barW),
           ]);
       const besideDetails = inlineActions && (a.confirmed !== false || innerW >= 500);
-      rowHeights.push(accountRowHeight(a, besideDetails));
+      // The list's height cap is computed in the pass below.
       const details = ui.col({ key: `account-details-${a.id}`, gap: ACCOUNT_ROW_GAP, minW: 0,
         ...(besideDetails ? { grow: 1, shrink: true } : { w: "full" }) }, [
         ui.row({ w: "full", gap: 6, align: "center", help: accountHelp(a) }, [
@@ -340,24 +341,29 @@ function buildAccounts(env, view, pal, v, innerW) {
         ui.row({ key: `account-quota-${a.id}`, w: "full", pl: 19, minH: ACCOUNT_QUOTA_H, align: "center" }, [quota]),
       ]);
       const row = { key: `account-${a.id}`, w: "full", px: 12, py: ACCOUNT_ROW_PY, shrink: false };
-      rows.push(besideDetails
+      parts.push(besideDetails
         ? ui.row({ ...row, gap: 8, align: "center" }, [details, actions])
         : ui.col({ ...row, gap: ACCOUNT_ROW_GAP }, [details, ui.row({ w: "full", justify: "end" }, [actions])]));
-    });
+      return ui.col({ key: `account-block-${a.id}`, w: "full" }, parts);
+    };
+    for (let index = 0; index < v.accounts.length; index++) {
+      const a = v.accounts[index];
+      rowHeights.push(accountRowHeight(a, inlineActions && (a.confirmed !== false || innerW >= 500)));
+    }
   }
   // The host's own list scrolls with the wheel; a plain nested column only
   // clipped. A host without ui.virtualList shows every row and lets the page scroll.
   const maxHeight = accountListMaxHeight(rowHeights);
-  const end = (i) => (i + 1 < starts.length ? starts[i + 1] : rows.length);
-  const list = starts.length && typeof ui.virtualList === "function"
+  const accounts = v.accounts.length;
+  const list = accounts && typeof ui.virtualList === "function"
     ? ui.virtualList({
       key: "accounts-scroll", w: "full", maxH: maxHeight, minH: 0, shrink: true,
-      count: starts.length, estimatedRowHeight: 72, gap: 0,
+      count: accounts, estimatedRowHeight: 72, gap: 0,
       version: JSON.stringify(v.accounts),
       rowKey: (i) => v.accounts[i].id,
-      renderRow: (i) => ui.col({ key: `account-block-${v.accounts[i].id}`, w: "full" }, rows.slice(starts[i], end(i))),
+      renderRow: renderAccount,
     })
-    : ui.col({ key: "accounts-scroll", w: "full", ...(starts.length ? {} : { maxH: maxHeight }) }, rows);
+    : ui.col({ key: "accounts-scroll", w: "full", ...(accounts ? {} : { maxH: maxHeight }) }, accounts ? v.accounts.map((_a, index) => renderAccount(index)) : rows);
   return ui.col({ key: "accounts-list", w: "full", radius: 6, fill: "bg-base", border: "border-base", borderWidth: 0.5, pad: 0.5 }, [list]);
 }
 
