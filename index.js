@@ -1863,22 +1863,56 @@ function browserFeedScript(hint = "") {
   const cookie = (name) => (new RegExp("(?:^|;\\s*)" + name + "=([^;]*)").exec(document.cookie) || [])[1] || "";
   const id = hint || cookie("_account");
   const device = cookie("oai-did");
-  let found = { probes: {}, token: "" };
-  const base = { accept: "*/*", "oai-language": "en-US", ...(device ? { "oai-did": device, "oai-device-id": device } : {}) };
+  // The page's Codex sign-in token is what the page itself sends: look at what
+  // the page sends, stores and loads instead of guessing addresses.
+  const JWT = /eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+/g;
+  let found = { probes: {}, token: "", source: "" };
+  const claims = (jwt) => {
+    const p = jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    try { return JSON.parse(atob(p + "=".repeat((4 - p.length % 4) % 4))) || {}; } catch (e) { return {}; }
+  };
+  const isAccess = (jwt) => {
+    if (jwt.length < 300 || jwt.length > 8000) return false;
+    const c = claims(jwt);
+    return !!(c["https://api.openai.com/auth"] || c.chatgpt_account_id || (Array.isArray(c.aud) ? c.aud.includes("https://api.openai.com/v1") : c.aud === "https://api.openai.com/v1"));
+  };
+  const remember = (text, source) => {
+    if (found.token) return;
+    for (const m of String(text || "").matchAll(JWT)) if (isAccess(m[0])) { found.token = m[0]; found.source = source; return; }
+  };
+  const harvest = () => {
+    try {
+      for (const store of [window.localStorage, window.sessionStorage]) {
+        for (let i = 0; i < store.length; i++) { const key = store.key(i); remember(store.getItem(key), "storage " + key); }
+      }
+      for (const entry of performance.getEntriesByType("resource")) remember(entry.name, "request address");
+    } catch (e) {}
+    const original = window.fetch;
+    if (typeof original === "function" && !original.codexProxy) {
+      const wrapped = function (input, init) {
+        try {
+          const h = (init && init.headers) || (input && input.headers);
+          remember(h && (typeof h.get === "function" ? h.get("authorization") : h.authorization), "page request");
+        } catch (e) {}
+        const p = original.apply(this, arguments);
+        if (p && typeof p.then === "function") p.then((res) => { try { if (res && res.ok && /json/.test(res.headers.get("content-type") || "")) res.clone().text().then((t) => remember(t, "page response"), () => {}); } catch (e) {} return res; }, () => {});
+        return p;
+      };
+      wrapped.codexProxy = true;
+      window.fetch = wrapped;
+    }
+    const x = XMLHttpRequest.prototype;
+    if (!x.__codexProxySet) {
+      const set = x.setRequestHeader;
+      x.setRequestHeader = function (k, v) { if (String(k).toLowerCase() === "authorization") remember(v, "page request"); return set.apply(this, arguments); };
+      x.__codexProxySet = true;
+    }
+  };
+  const base = { accept: "*/*", "oai-language": "en-US", originator: "Codex Browser", "x-openai-web-frontend": "codex_webview", ...(device ? { "oai-did": device, "oai-device-id": device } : {}) };
   const request = async (path, headers) => {
     const res = await fetch(path, { credentials: "include", headers: { ...base, ...headers } });
     const text = await res.text();
     return { ok: res.ok, status: res.status, text };
-  };
-  // The ChatGPT page may hand out the Codex sign-in token it uses itself.
-  const harvest = async (extra) => {
-    for (const path of ["/backend-api/codex/auth/session", "/backend-api/codex/session", "/backend-api/codex/token"]) {
-      try {
-        const r = await request(path, extra);
-        found.probes[path] = r.status;
-        if (r.ok) for (const m of r.text.matchAll(/eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+/g)) if (m[0].length < 8000) { found.token = m[0]; return; }
-      } catch (e) { found.probes[path] = "error"; }
-    }
   };
   const read = async () => {
     let last = null;
@@ -1886,10 +1920,14 @@ function browserFeedScript(hint = "") {
     for (const extra of id ? [{ "chatgpt-account-id": id }, {}] : [{}]) {
       try {
         let r = await request("/backend-api/wham/usage", extra);
-        if (!r.ok && !found.token) { await harvest(extra); }
-        if (found.token) r = await request("/backend-api/wham/usage", { ...extra, Authorization: "Bearer " + found.token });
+        if (!r.ok) {
+          harvest();
+          const c = found.token ? claims(found.token) : {};
+          const account = c["https://api.openai.com/auth"]?.chatgpt_account_id || c.chatgpt_account_id || "";
+          if (found.token) r = await request("/backend-api/wham/usage", { ...(account ? { "chatgpt-account-id": account } : extra), Authorization: "Bearer " + found.token });
+        }
         if (r.ok) return JSON.parse(r.text);
-        last = { http: r.status, account: extra["chatgpt-account-id"] ? "workspace" : "default", token: found.token ? "found" : "none", probes: found.probes };
+        last = { http: r.status, token: found.token ? "found: " + found.source : "no Codex token on this page yet", probes: found.probes };
       } catch (e) { last = { error: String((e && e.message) || e), probes: found.probes }; }
     }
     return last;
@@ -1969,7 +2007,7 @@ function cookiePageHtml(accountID) {
 <p id="out"></p>
 <h3>Or let the ChatGPT tab do it</h3>
 <p>ChatGPT keeps its sign-in cookie hidden from page scripts and may block page requests to this plugin. The script below reads the usage inside the signed-in tab, shows it in a small panel and keeps it current once a minute. Its button copies the usage, with the cookies it can read, for the box above.</p>
-<ol><li>Open a chatgpt.com tab signed in as the account, press <b>F12</b> and choose <b>Console</b>.</li><li>Paste the script below and press <b>Enter</b>. If the browser warns about pasting, type <code>allow pasting</code> first.</li><li>Click <b>Copy usage for codex-proxy</b> on the ChatGPT page, then paste into the box above. The account is saved as soon as you paste.</li></ol>
+<ol><li>Open a chatgpt.com tab signed in as the account. On the account's Codex page (chatgpt.com/codex) the panel can also pick up the token the page itself uses.</li><li>Press <b>F12</b>, choose <b>Console</b>, paste the script below and press <b>Enter</b>. If the browser warns about pasting, type <code>allow pasting</code> first.</li><li>Click <b>Copy usage for codex-proxy</b> on the ChatGPT page, then paste into the box above. The account is saved as soon as you paste.</li></ol>
 <p><textarea id="script" readonly style="height:190px">${esc(script)}</textarea></p>
 <p><button id="copy" onclick="copyScript()">Copy script</button> <span id="copied"></span></p>
 <script>
